@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --hms-navy: #0A1628;
+    --hms-gold: #B3883F;
+    --hms-gold-light: #D1AC66;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    letter-spacing: -0.005em;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle, refined scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.35);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.55);
+  }
+}
+
+@layer components {
+  .hms-surface {
+    @apply bg-white dark:bg-[#0C1424] border border-slate-200/80 dark:border-white/[0.08] rounded-xl;
+  }
+
+  .hms-input {
+    @apply w-full px-3.5 py-2 text-sm rounded-lg border border-slate-200/90 dark:border-white/[0.1] bg-[#FAFAF8] dark:bg-[#070D19] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-[#B3883F] dark:focus:border-[#D1AC66] focus:bg-white dark:focus:bg-[#09101E];
+  }
+
+  .hms-label {
+    @apply block text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400 mb-1.5;
+  }
+
+  .hms-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold tracking-wide rounded-lg bg-[#0A1628] text-white hover:bg-[#132542] dark:bg-[#D1AC66] dark:text-[#060B14] dark:hover:bg-[#dfc082] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50;
+  }
+
+  .hms-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.04] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-reset {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  #pedras-negras-print-sheet {
+    width: 210mm !important;
+    min-height: 297mm !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    page-break-after: avoid;
+    break-inside: avoid;
+  }
+}

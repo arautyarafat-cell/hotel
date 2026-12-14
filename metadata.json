@@ -1,0 +1,6 @@
+{
+  "name": "Aurelia HMS — Gestão Hoteleira",
+  "description": "Sistema completo e integrado de gestão hoteleira (HMS) preparado para Angola (AOA), com receção, reservas, quartos, hóspedes, finanças, faturação, restaurante, stock, RH, manutenção e relatórios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

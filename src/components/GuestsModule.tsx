@@ -1,0 +1,693 @@
+import React, { useEffect, useState } from 'react';
+import { ClipboardList, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { formatCurrency, formatDatePT } from '../lib/format';
+import type { Guest, HotelSettings, Payment, Reservation } from '../types/hms';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { Modal } from './ui/Modal';
+
+function getInitials(name: string): string {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function normalizeSearch(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}
+
+interface GuestsModuleProps {
+  settings: HotelSettings;
+  canCreate: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  onOpenRegistrationCard?: (opts: { guestId?: number; reservationId?: number }) => void;
+  onNotify: (type: 'success' | 'error', text: string) => void;
+}
+
+export const GuestsModule: React.FC<GuestsModuleProps> = ({
+  settings,
+  canCreate,
+  canEdit,
+  canDelete,
+  onOpenRegistrationCard,
+  onNotify,
+}) => {
+  const [guests, setGuests] = useState<Guest[]>([]);
+  const [filter, setFilter] = useState<'all' | 'freq' | 'vip'>('all');
+  const [query, setQuery] = useState('');
+
+  const [editModal, setEditModal] = useState(false);
+  const [editing, setEditing] = useState<Guest | null>(null);
+  const [form, setForm] = useState({
+    full_name: '',
+    photo_url: '',
+    gender: 'Masculino',
+    birth_date: '',
+    nationality: 'Angolana',
+    doc_type: 'BI',
+    doc_number: '',
+    phone: '',
+    whatsapp: '',
+    email: '',
+    address: '',
+    country: 'Angola',
+    city: 'Luanda',
+    preferences: '',
+    notes: '',
+    is_vip: false,
+  });
+
+  const [detailData, setDetailData] = useState<{
+    guest: Guest;
+    reservations: Reservation[];
+    payments: Payment[];
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Guest | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ guests: Guest[] }>('/api/guests');
+      setGuests(res.guests);
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar hóspedes.');
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm({
+      full_name: '',
+      photo_url: '',
+      gender: 'Masculino',
+      birth_date: '',
+      nationality: 'Angolana',
+      doc_type: 'BI',
+      doc_number: '',
+      phone: '+244 ',
+      whatsapp: '+244 ',
+      email: '',
+      address: '',
+      country: 'Angola',
+      city: 'Luanda',
+      preferences: '',
+      notes: '',
+      is_vip: false,
+    });
+    setEditModal(true);
+  };
+
+  const openEdit = (g: Guest) => {
+    setEditing(g);
+    setForm({
+      full_name: g.full_name,
+      photo_url: g.photo_url || '',
+      gender: g.gender || 'Masculino',
+      birth_date: g.birth_date || '',
+      nationality: g.nationality || 'Angolana',
+      doc_type: g.doc_type,
+      doc_number: g.doc_number,
+      phone: g.phone,
+      whatsapp: g.whatsapp || '',
+      email: g.email || '',
+      address: g.address || '',
+      country: g.country || 'Angola',
+      city: g.city || 'Luanda',
+      preferences: g.preferences || '',
+      notes: g.notes || '',
+      is_vip: Boolean(g.is_vip),
+    });
+    setEditModal(true);
+  };
+
+  const openDetails = async (g: Guest) => {
+    try {
+      const res = await apiFetch<{ guest: Guest; reservations: Reservation[]; payments: Payment[] }>(
+        `/api/guests/${g.id}/details`,
+      );
+      setDetailData(res);
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar ficha do hóspede.');
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      if (editing) {
+        await apiFetch(`/api/guests/${editing.id}`, { method: 'PUT', body: JSON.stringify(form) });
+        onNotify('success', `Ficha de ${form.full_name} atualizada.`);
+      } else {
+        await apiFetch('/api/guests', { method: 'POST', body: JSON.stringify(form) });
+        onNotify('success', `Hóspede ${form.full_name} registado.`);
+      }
+      setEditModal(false);
+      await load();
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao guardar hóspede.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/api/guests/${deleteTarget.id}`, { method: 'DELETE' });
+      onNotify('success', 'Hóspede eliminado.');
+      setDeleteTarget(null);
+      await load();
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao eliminar hóspede.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const normQ = normalizeSearch(query);
+  const displayed = guests
+    .filter((g) => {
+      if (filter === 'vip') return Boolean(g.is_vip);
+      if (filter === 'freq') return (g.total_stays || 0) > 1;
+      return true;
+    })
+    .filter((g) => {
+      if (!normQ) return true;
+      return normalizeSearch([g.full_name, g.doc_number, g.phone, g.email || ''].join(' ')).includes(normQ);
+    });
+
+  const stats = [
+    { label: 'Hóspedes', value: guests.length },
+    { label: 'Clientes VIP', value: guests.filter((g) => Boolean(g.is_vip)).length },
+    { label: 'Frequentes', value: guests.filter((g) => (g.total_stays || 0) > 1).length },
+    {
+      label: 'Total gasto',
+      value: formatCurrency(
+        guests.reduce((sum, g) => sum + (g.total_spent || 0), 0),
+        settings,
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6 tabular-nums text-[#0C1629] dark:text-[#F1EEE7]">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-xs font-extrabold tracking-[0.14em] text-[#855F17] dark:text-[#E0BD74]">
+            CRM &amp; FIDELIZAÇÃO
+          </div>
+          <h1 className="mt-2 mb-1 text-[30px] sm:text-[34px] leading-[1.2] font-extrabold tracking-[-0.02em]">
+            Diretório de Hóspedes
+          </h1>
+          <p className="text-[15px] text-[#5C6578] dark:text-[#A7B0C2]">
+            Perfis, contactos e histórico de estadias num só lugar.
+          </p>
+        </div>
+
+        {canCreate && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="h-12 px-[22px] inline-flex items-center gap-2.5 rounded-xl bg-[#0C1629] text-white dark:bg-[#E0BD74] dark:text-[#14100A] text-sm font-bold hover:brightness-95 transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.4} />
+            Novo hóspede
+          </button>
+        )}
+      </div>
+
+      {/* KPI Stat Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {stats.map((s) => (
+          <div
+            key={s.label}
+            className="px-[22px] py-5 border border-[#E9E4DA] dark:border-[#24324D] rounded-[18px] bg-white dark:bg-[#111B2E]"
+          >
+            <div className="text-[13px] font-semibold text-[#5C6578] dark:text-[#A7B0C2]">{s.label}</div>
+            <div className="mt-2 text-[28px] font-extrabold tracking-[-0.02em]">{s.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Directory Table Card */}
+      <section className="border border-[#E9E4DA] dark:border-[#24324D] rounded-[20px] bg-white dark:bg-[#111B2E] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <input
+            type="search"
+            aria-label="Pesquisar hóspedes"
+            placeholder="Pesquisar por nome, BI/passaporte, telefone ou e-mail"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="flex-1 min-w-[260px] max-w-[460px] h-11 px-4 border border-[#E9E4DA] dark:border-[#24324D] rounded-xl bg-[#FAF8F4] dark:bg-[#152137] text-[#0C1629] dark:text-[#F1EEE7] text-sm placeholder:text-[#5C6578] dark:placeholder:text-[#A7B0C2] focus:outline-none focus:ring-2 focus:ring-[#855F17] dark:focus:ring-[#E0BD74]"
+          />
+
+          <div className="inline-flex flex-wrap gap-1 p-1 rounded-[14px] bg-[#FAF8F4] dark:bg-[#152137] border border-[#E9E4DA] dark:border-[#24324D]">
+            {(
+              [
+                ['all', 'Todos'],
+                ['freq', 'Frequentes'],
+                ['vip', 'VIP'],
+              ] as const
+            ).map(([id, label]) => {
+              const active = filter === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter(id)}
+                  className={`h-9 min-w-[44px] px-4 rounded-[10px] text-[13px] font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#0C1629] text-white dark:bg-[#E0BD74] dark:text-[#14100A]'
+                      : 'bg-transparent text-[#5C6578] dark:text-[#A7B0C2] hover:text-[#0C1629] dark:hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <div role="table" aria-label="Hóspedes" className="min-w-[1040px]">
+            <div
+              role="row"
+              className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 px-5 py-3 bg-[#FAF8F4] dark:bg-[#152137] border-y border-[#E9E4DA] dark:border-[#24324D] text-[11px] font-extrabold tracking-[0.1em] text-[#5C6578] dark:text-[#A7B0C2]"
+            >
+              <div role="columnheader">HÓSPEDE</div>
+              <div role="columnheader">DOCUMENTO</div>
+              <div role="columnheader">CONTACTOS</div>
+              <div role="columnheader">ESTADIAS</div>
+              <div role="columnheader" className="text-right">
+                TOTAL GASTO
+              </div>
+              <div role="columnheader" className="text-right">
+                AÇÕES
+              </div>
+            </div>
+
+            {displayed.map((g) => {
+              const stays = g.total_stays || 0;
+              const frequent = stays > 1;
+              const spent = g.total_spent || 0;
+              const vip = Boolean(g.is_vip);
+              const origin = [g.nationality, [g.city, g.country].filter(Boolean).join(', ')]
+                .filter(Boolean)
+                .join(' · ');
+
+              return (
+                <div
+                  key={g.id}
+                  role="row"
+                  onClick={() => openDetails(g)}
+                  className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 items-center px-5 py-4 border-b border-[#E9E4DA] dark:border-[#24324D] hover:bg-[#FAF8F4] dark:hover:bg-[#152137] transition-colors cursor-pointer"
+                >
+                  <div role="cell" className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      aria-hidden="true"
+                      className={`shrink-0 w-[46px] h-[46px] rounded-full flex items-center justify-center text-sm font-extrabold ${
+                        vip
+                          ? 'bg-[#F6EDD9] text-[#855F17] dark:bg-[#33291A] dark:text-[#E0BD74]'
+                          : 'bg-[#E9E4DA] text-[#0C1629] dark:bg-[#24324D] dark:text-[#F1EEE7]'
+                      }`}
+                    >
+                      {getInitials(g.full_name)}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[15px] font-bold truncate">{g.full_name}</span>
+                        {vip && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#F6EDD9] text-[#855F17] dark:bg-[#33291A] dark:text-[#E0BD74] text-[10px] font-extrabold tracking-[0.08em]">
+                            VIP
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[13px] text-[#5C6578] dark:text-[#A7B0C2] truncate">{origin}</div>
+                    </div>
+                  </div>
+
+                  <div role="cell">
+                    <div className="text-xs text-[#5C6578] dark:text-[#A7B0C2]">{g.doc_type}</div>
+                    <div className="text-sm font-semibold">{g.doc_number}</div>
+                  </div>
+
+                  <div role="cell" className="min-w-0 break-words">
+                    <div className="text-sm font-semibold">{g.phone}</div>
+                    <div className="text-[13px] text-[#5C6578] dark:text-[#A7B0C2] truncate">{g.email || '—'}</div>
+                  </div>
+
+                  <div role="cell">
+                    <div className="text-[15px] font-bold">
+                      {stays} {stays === 1 ? 'estadia' : 'estadias'}
+                    </div>
+                    {frequent && (
+                      <div className="text-xs font-bold text-[#855F17] dark:text-[#E0BD74]">Frequente</div>
+                    )}
+                  </div>
+
+                  <div
+                    role="cell"
+                    className={`text-right text-[15px] font-extrabold ${
+                      spent > 0 ? 'text-[#0C1629] dark:text-[#F1EEE7]' : 'text-[#5C6578] dark:text-[#A7B0C2]'
+                    }`}
+                  >
+                    {formatCurrency(spent, settings)}
+                  </div>
+
+                  <div
+                    role="cell"
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex justify-end gap-0.5 text-[#5C6578] dark:text-[#A7B0C2]"
+                  >
+                    {onOpenRegistrationCard && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRegistrationCard({ guestId: g.id })}
+                        aria-label="Ficha de registo"
+                        title="Ficha de registo"
+                        className="w-11 h-11 rounded-[10px] inline-flex items-center justify-center hover:bg-[#F6EDD9] hover:text-[#855F17] dark:hover:bg-[#33291A] dark:hover:text-[#E0BD74] transition-colors cursor-pointer"
+                      >
+                        <ClipboardList className="w-[17px] h-[17px]" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openDetails(g)}
+                      aria-label="Ver perfil"
+                      title="Ver perfil"
+                      className="w-11 h-11 rounded-[10px] inline-flex items-center justify-center hover:bg-[#F6EDD9] hover:text-[#855F17] dark:hover:bg-[#33291A] dark:hover:text-[#E0BD74] transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-[17px] h-[17px]" />
+                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => openEdit(g)}
+                        aria-label="Editar"
+                        title="Editar"
+                        className="w-11 h-11 rounded-[10px] inline-flex items-center justify-center hover:bg-[#F6EDD9] hover:text-[#855F17] dark:hover:bg-[#33291A] dark:hover:text-[#E0BD74] transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-[17px] h-[17px]" />
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(g)}
+                        aria-label="Eliminar"
+                        title="Eliminar"
+                        className="w-11 h-11 rounded-[10px] inline-flex items-center justify-center hover:bg-[#FBE9E7] hover:text-[#A8321F] dark:hover:bg-red-950/40 dark:hover:text-red-400 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-[17px] h-[17px]" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {displayed.length === 0 && (
+          <div className="py-10 px-5 text-center text-sm text-[#5C6578] dark:text-[#A7B0C2]">
+            Nenhum hóspede encontrado. Tente outro nome, documento ou contacto.
+          </div>
+        )}
+
+        <div className="px-5 py-4 text-[13px] text-[#5C6578] dark:text-[#A7B0C2]">
+          A mostrar {displayed.length} de {guests.length} hóspedes
+        </div>
+      </section>
+
+      {/* Create/Edit Guest Modal */}
+      <Modal
+        open={editModal}
+        onClose={() => setEditModal(false)}
+        title={editing ? `Editar Hóspede: ${editing.full_name}` : 'Registar Novo Hóspede'}
+        size="lg"
+        footer={
+          <>
+            <button type="button" onClick={() => setEditModal(false)} className="hms-btn-secondary">
+              Cancelar
+            </button>
+            <button type="submit" form="guest-form" disabled={saving} className="hms-btn-primary">
+              {saving ? 'A guardar...' : 'Guardar Hóspede'}
+            </button>
+          </>
+        }
+      >
+        <form id="guest-form" onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="sm:col-span-2">
+            <label className="hms-label">Nome Completo</label>
+            <input
+              type="text"
+              required
+              value={form.full_name}
+              onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Sexo (Identificação)</label>
+            <select
+              value={form.gender}
+              onChange={(e) => setForm({ ...form, gender: e.target.value })}
+              className="hms-input"
+            >
+              <option value="Masculino">Masculino</option>
+              <option value="Feminino">Feminino</option>
+              <option value="Outro">Outro</option>
+            </select>
+          </div>
+          <div>
+            <label className="hms-label">Data de Nascimento</label>
+            <input
+              type="date"
+              value={form.birth_date}
+              onChange={(e) => setForm({ ...form, birth_date: e.target.value })}
+              className="hms-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Tipo de Documento</label>
+            <select
+              value={form.doc_type}
+              onChange={(e) => setForm({ ...form, doc_type: e.target.value })}
+              className="hms-input"
+            >
+              <option value="BI">Bilhete de Identidade (BI)</option>
+              <option value="Passaporte">Passaporte</option>
+              <option value="DIRE">DIRE</option>
+              <option value="Carta de Condução">Carta de Condução</option>
+            </select>
+          </div>
+          <div>
+            <label className="hms-label">Número do Documento</label>
+            <input
+              type="text"
+              required
+              value={form.doc_number}
+              onChange={(e) => setForm({ ...form, doc_number: e.target.value })}
+              className="hms-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Contacto Telefónico</label>
+            <input
+              type="text"
+              required
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="hms-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="hms-label">WhatsApp</label>
+            <input
+              type="text"
+              value={form.whatsapp}
+              onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
+              className="hms-input font-mono"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Email</label>
+            <input
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Nacionalidade</label>
+            <input
+              type="text"
+              value={form.nationality}
+              onChange={(e) => setForm({ ...form, nationality: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div>
+            <label className="hms-label">País</label>
+            <input
+              type="text"
+              value={form.country}
+              onChange={(e) => setForm({ ...form, country: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div>
+            <label className="hms-label">Cidade</label>
+            <input
+              type="text"
+              value={form.city}
+              onChange={(e) => setForm({ ...form, city: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="hms-label">Endereço</label>
+            <input
+              type="text"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="hms-label">Preferências de Hospedagem</label>
+            <input
+              type="text"
+              value={form.preferences}
+              onChange={(e) => setForm({ ...form, preferences: e.target.value })}
+              placeholder="Ex.: Andar alto, cama extra, sem glúten"
+              className="hms-input"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="hms-label">Observações</label>
+            <textarea
+              rows={2}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+          <label className="sm:col-span-2 flex items-center gap-2 text-xs font-medium cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.is_vip}
+              onChange={(e) => setForm({ ...form, is_vip: e.target.checked })}
+              className="rounded border-slate-300"
+            />
+            Marcar como Cliente VIP
+          </label>
+        </form>
+      </Modal>
+
+      {/* Guest 360 Detail Modal */}
+      <Modal
+        open={!!detailData}
+        onClose={() => setDetailData(null)}
+        title={detailData ? detailData.guest.full_name : ''}
+        subtitle={
+          detailData
+            ? `${detailData.guest.doc_type}: ${detailData.guest.doc_number} · ${detailData.guest.phone}`
+            : ''
+        }
+        size="lg"
+      >
+        {detailData && (
+          <div className="space-y-6 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-4 border-b border-slate-200/75 dark:border-white/[0.07]">
+              <div>
+                <span className="hms-label">Nascimento</span>
+                <p className="font-mono font-medium">{formatDatePT(detailData.guest.birth_date)}</p>
+              </div>
+              <div>
+                <span className="hms-label">Localização</span>
+                <p className="font-medium">
+                  {detailData.guest.city}, {detailData.guest.country}
+                </p>
+              </div>
+              <div>
+                <span className="hms-label">WhatsApp</span>
+                <p className="font-mono font-medium">{detailData.guest.whatsapp || '—'}</p>
+              </div>
+              <div>
+                <span className="hms-label">Preferências</span>
+                <p className="font-medium">{detailData.guest.preferences || 'Padrão'}</p>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="hms-label mb-2">Histórico de Reservas ({detailData.reservations.length})</h4>
+              <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                {detailData.reservations.map((r) => (
+                  <div key={r.id} className="px-4 py-2.5 flex items-center justify-between tabular-nums">
+                    <div>
+                      <span className="font-mono font-semibold">{r.code}</span> · Quarto {r.room_number} ({r.category_name})
+                    </div>
+                    <div className="text-slate-500 font-mono">
+                      {formatDatePT(r.check_in_date)} → {formatDatePT(r.check_out_date)} ·{' '}
+                      <span className="font-sans font-semibold text-slate-900 dark:text-white">{r.status}</span>
+                    </div>
+                  </div>
+                ))}
+                {detailData.reservations.length === 0 && (
+                  <p className="p-4 text-slate-400">Sem reservas registadas.</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <h4 className="hms-label mb-2">Histórico de Pagamentos ({detailData.payments.length})</h4>
+              <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                {detailData.payments.map((p) => (
+                  <div key={p.id} className="px-4 py-2.5 flex items-center justify-between tabular-nums">
+                    <div>
+                      <span className="font-mono font-semibold">{p.invoice_number || 'Pagamento'}</span> · {p.method}
+                    </div>
+                    <div>
+                      <span className="text-slate-400 font-mono mr-3">{formatDatePT(p.payment_date)}</span>
+                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                        {formatCurrency(p.amount, settings)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+                {detailData.payments.length === 0 && (
+                  <p className="p-4 text-slate-400">Sem pagamentos registados.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Eliminar Hóspede"
+        message={`Pretende eliminar a ficha de ${deleteTarget?.full_name}?`}
+        loading={saving}
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+};

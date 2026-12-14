@@ -1,0 +1,580 @@
+export type UserRole =
+  | 'Superadministrador'
+  | 'Administrador'
+  | 'Gerente'
+  | 'Rececionista'
+  | 'Contabilista'
+  | 'Funcionário'
+  | 'Responsável de limpeza'
+  | 'Responsável de restaurante'
+  | 'Responsável de armazém';
+
+export interface UserPermissions {
+  view: boolean;
+  create: boolean;
+  edit: boolean;
+  delete: boolean;
+  reports: boolean;
+  finance: boolean;
+  users: boolean;
+  settings: boolean;
+}
+
+export interface AuthUser {
+  id: number;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  permissions: UserPermissions;
+  is_active: boolean;
+  avatar_url?: string | null;
+  last_login?: string | null;
+}
+
+export type RoomStatus =
+  | 'Disponível'
+  | 'Ocupado'
+  | 'Reservado'
+  | 'Em limpeza'
+  | 'Em manutenção'
+  | 'Bloqueado';
+
+export interface RoomCategory {
+  id: number;
+  name: string;
+  description: string;
+  base_price: number;
+  max_capacity: number;
+  default_beds: number;
+  amenities: string[];
+  image_url: string;
+}
+
+export interface Room {
+  id: number;
+  number: string;
+  category_id: number;
+  category_name?: string;
+  floor: number;
+  location_wing: string;
+  capacity: number;
+  beds: number;
+  price_per_night: number;
+  status: RoomStatus;
+  features: string[];
+  photo_url: string;
+  notes: string;
+  updated_at?: string;
+}
+
+export interface Guest {
+  id: number;
+  full_name: string;
+  photo_url?: string;
+  gender?: string;
+  birth_date?: string;
+  nationality?: string;
+  doc_type: string;
+  doc_number: string;
+  phone: string;
+  whatsapp?: string;
+  email?: string;
+  address?: string;
+  country?: string;
+  city?: string;
+  preferences?: string;
+  notes?: string;
+  is_vip: boolean;
+  total_stays?: number;
+  total_spent?: number;
+  created_at: string;
+}
+
+export type ReservationStatus =
+  | 'Pendente'
+  | 'Confirmada'
+  | 'Check-in'
+  | 'Check-out'
+  | 'Cancelada';
+
+export type ReservationChannel = 'Presencial' | 'Telefone' | 'Online';
+
+export interface Reservation {
+  id: number;
+  code: string;
+  guest_id: number;
+  guest_name?: string;
+  guest_phone?: string;
+  guest_doc?: string;
+  room_id: number;
+  room_number?: string;
+  category_name?: string;
+  channel: ReservationChannel;
+  check_in_date: string;
+  check_out_date: string;
+  actual_check_in?: string | null;
+  actual_check_out?: string | null;
+  adults: number;
+  children: number;
+  companions: string[];
+  status: ReservationStatus;
+  nightly_rate: number;
+  discount_amount: number;
+  deposit_paid: number;
+  total_room_amount: number;
+  charges_total?: number;
+  notes: string;
+  confirmation_sent_at?: string | null;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface RoomCharge {
+  id: number;
+  reservation_id: number;
+  room_id: number;
+  source: 'Restaurante' | 'Bar' | 'Lavandaria' | 'Eventos' | 'Outros Serviços';
+  description: string;
+  quantity: number;
+  unit_price: number;
+  total_amount: number;
+  created_at: string;
+  created_by?: string;
+}
+
+export interface InvoiceItem {
+  description: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+}
+
+export interface Invoice {
+  id: number;
+  doc_number: string;
+  doc_type: 'Fatura' | 'Recibo' | 'Nota de Pagamento';
+  reservation_id?: number | null;
+  reservation_code?: string | null;
+  guest_id?: number | null;
+  guest_name?: string | null;
+  guest_doc?: string | null;
+  issue_date: string;
+  due_date: string;
+  subtotal: number;
+  discount_amount: number;
+  tax_rate: number;
+  tax_amount: number;
+  total_amount: number;
+  paid_amount: number;
+  status: 'Pendente' | 'Parcial' | 'Pago' | 'Cancelado';
+  items: InvoiceItem[];
+  notes: string;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface Payment {
+  id: number;
+  invoice_id: number;
+  invoice_number?: string;
+  reservation_id?: number | null;
+  guest_id?: number | null;
+  guest_name?: string | null;
+  amount: number;
+  method: string;
+  reference: string;
+  payment_date: string;
+  notes: string;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface FinancialTransaction {
+  id: number;
+  type: 'Receita' | 'Despesa';
+  category: string;
+  description: string;
+  amount: number;
+  due_date: string;
+  paid_date?: string | null;
+  status: 'Pago' | 'Pendente' | 'Atrasado';
+  payment_method: string;
+  reference_type?: string;
+  reference_id?: number;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface PosProduct {
+  id: number;
+  name: string;
+  category: string;
+  price: number;
+  cost: number;
+  stock_item_id?: number | null;
+  is_available: boolean;
+  description: string;
+}
+
+export interface PosTable {
+  id: number;
+  number: string;
+  area: string;
+  capacity: number;
+  status: 'Livre' | 'Ocupada' | 'Reservada';
+}
+
+export interface PosOrderItem {
+  id: number;
+  order_id: number;
+  product_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+}
+
+export interface PosOrder {
+  id: number;
+  order_code: string;
+  table_id?: number | null;
+  table_number?: string | null;
+  reservation_id?: number | null;
+  reservation_code?: string | null;
+  room_number?: string | null;
+  guest_id?: number | null;
+  guest_name?: string | null;
+  status: 'Aberto' | 'Em Preparação' | 'Servido' | 'Fechado' | 'Cancelado';
+  payment_mode: 'Imediato' | 'Conta do Quarto';
+  payment_method?: string | null;
+  subtotal: number;
+  tax_amount: number;
+  total_amount: number;
+  notes: string;
+  items: PosOrderItem[];
+  created_by?: string;
+  created_at: string;
+  closed_at?: string | null;
+}
+
+export interface Supplier {
+  id: number;
+  name: string;
+  nif: string;
+  phone: string;
+  email: string;
+  address: string;
+  category: string;
+}
+
+export interface StockItem {
+  id: number;
+  name: string;
+  sku: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  min_stock: number;
+  unit_cost: number;
+  expiry_date?: string | null;
+  supplier_id?: number | null;
+  supplier_name?: string | null;
+  location: string;
+  updated_at: string;
+}
+
+export interface StockMovement {
+  id: number;
+  item_id: number;
+  item_name?: string;
+  type: 'Entrada' | 'Saída' | 'Ajuste';
+  quantity: number;
+  reason: string;
+  unit_cost: number;
+  supplier_id?: number | null;
+  created_by?: string;
+  created_at: string;
+}
+
+export type EmployeeDocumentCategory =
+  | 'Identificação (BI/Passaporte)'
+  | 'NIF / Fiscal'
+  | 'INSS / Segurança Social'
+  | 'Contrato de Trabalho'
+  | 'Registo Criminal'
+  | 'Cartão de Sanidade / Médico'
+  | 'Certificado / Formação'
+  | 'Comprovativo Bancário'
+  | 'Outro';
+
+export interface EmployeeDocument {
+  id: string;
+  title: string;
+  category: EmployeeDocumentCategory;
+  doc_number?: string;
+  issue_date?: string;
+  expiry_date?: string;
+  file_url?: string;
+  file_name?: string;
+  notes?: string;
+}
+
+export interface Employee {
+  id: number;
+  employee_code: string;
+  full_name: string;
+  photo_url?: string;
+  birth_date?: string;
+  gender?: string;
+  marital_status?: string;
+  nationality?: string;
+  doc_type?: string;
+  doc_number?: string;
+  doc_issue_date?: string;
+  doc_expiry_date?: string;
+  nif?: string;
+  inss_number?: string;
+  health_card_expiry?: string;
+  criminal_record_status?: string;
+  role_title: string;
+  department: string;
+  phone: string;
+  alt_phone?: string;
+  email: string;
+  address?: string;
+  city?: string;
+  emergency_contact_name?: string;
+  emergency_contact_phone?: string;
+  contract_type?: string;
+  contract_end_date?: string;
+  salary: number;
+  allowances?: number;
+  shift: string;
+  schedule_days: string;
+  hire_date: string;
+  status: 'Ativo' | 'Férias' | 'Suspenso' | 'Inativo';
+  bank_name?: string;
+  bank_account_holder?: string;
+  bank_account_number?: string;
+  iban?: string;
+  payment_preference?: string;
+  documents?: EmployeeDocument[];
+  notes: string;
+}
+
+export interface AttendanceRecord {
+  id: number;
+  employee_id: number;
+  employee_name?: string;
+  department?: string;
+  date: string;
+  status: 'Presente' | 'Falta' | 'Atraso' | 'Folga';
+  check_in_time?: string;
+  check_out_time?: string;
+  notes: string;
+}
+
+export interface LeaveRecord {
+  id: number;
+  employee_id: number;
+  employee_name?: string;
+  department?: string;
+  type: 'Férias' | 'Licença Médica' | 'Licença Pessoal';
+  start_date: string;
+  end_date: string;
+  status: 'Aprovada' | 'Pendente' | 'Rejeitada';
+  notes: string;
+}
+
+export interface HousekeepingTask {
+  id: number;
+  room_id: number;
+  room_number?: string;
+  floor?: number;
+  room_status?: RoomStatus;
+  assigned_employee_id?: number | null;
+  employee_name?: string | null;
+  task_type: 'Limpeza Diária' | 'Limpeza Check-out' | 'Limpeza Profunda' | 'Inspeção';
+  status: 'Pendente' | 'Em Limpeza' | 'Concluída' | 'Inspecionada';
+  priority: 'Normal' | 'Urgente';
+  scheduled_date: string;
+  completed_at?: string | null;
+  inspected_by?: string | null;
+  notes: string;
+}
+
+export interface MaintenanceTicket {
+  id: number;
+  room_id?: number | null;
+  room_number?: string | null;
+  area: string;
+  title: string;
+  description: string;
+  photo_url?: string;
+  priority: 'Baixa' | 'Média' | 'Alta' | 'Crítica';
+  assigned_employee_id?: number | null;
+  employee_name?: string | null;
+  status: 'Aberto' | 'Em Progresso' | 'Resolvido' | 'Cancelado';
+  cost: number;
+  opened_at: string;
+  resolved_at?: string | null;
+  notes: string;
+}
+
+export interface AuditLog {
+  id: number;
+  user_id?: number | null;
+  user_name: string;
+  user_role: string;
+  action: string;
+  module: string;
+  entity_id?: string | null;
+  details: string;
+  created_at: string;
+}
+
+export interface BackupRecord {
+  id: number;
+  filename: string;
+  type: 'Automático' | 'Manual';
+  size_bytes: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface HotelSettings {
+  id: number;
+  hotel_name: string;
+  logo_url: string;
+  address: string;
+  phone: string;
+  email: string;
+  nif: string;
+  currency: 'AOA' | 'USD' | 'EUR';
+  exchange_rates: Record<string, number>;
+  language: string;
+  timezone: string;
+  tax_rate: number;
+  invoice_prefix: string;
+  receipt_prefix: string;
+  note_prefix: string;
+  next_doc_number: number;
+  invoice_template: 'classic' | 'modern' | 'executive';
+  checkin_time: string;
+  checkout_time: string;
+  cancellation_policy: string;
+  booking_rules: string;
+  payment_methods: string[];
+  auto_backup_hours: number;
+}
+
+export interface NotificationItem {
+  id: string;
+  category: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  description: string;
+  targetModule: string;
+  timestamp: string;
+}
+
+export interface DashboardData {
+  kpis: {
+    totalRooms: number;
+    availableRooms: number;
+    occupiedRooms: number;
+    reservedRooms: number;
+    maintenanceRooms: number;
+    cleaningRooms: number;
+    occupancyRate: number;
+    todayCheckIns: number;
+    todayCheckOuts: number;
+    futureReservations: number;
+    cancelledReservations: number;
+    dailyRevenue: number;
+    monthlyRevenue: number;
+    annualRevenue: number;
+    totalExpenses: number;
+    netProfit: number;
+    revpar: number;
+    adr: number;
+  };
+  charts: {
+    monthlySeries: Array<{
+      month: string;
+      revenue: number;
+      expenses: number;
+      bookings: number;
+      occupancy: number;
+    }>;
+    categoryPerformance: Array<{
+      category: string;
+      rooms: number;
+      occupied: number;
+      revenue: number;
+    }>;
+    paymentMethods: Array<{
+      method: string;
+      total: number;
+      count: number;
+    }>;
+  };
+  recentActivities: AuditLog[];
+  alerts: NotificationItem[];
+}
+
+export interface AttachedRegistrationDocument {
+  id: string;
+  name: string;
+  mime_type: string;
+  data_url: string;
+  uploaded_at: string;
+}
+
+export interface GuestRegistrationCard {
+  id: number;
+  reg_number: string;
+  guest_id?: number | null;
+  reservation_id?: number | null;
+  full_name: string;
+  birth_date: string;
+  nationality: string;
+  gender: '' | 'M' | 'F';
+  occupation: string;
+  doc_type: '' | 'B.I.' | 'Passaporte' | 'C. Residente';
+  doc_number: string;
+  doc_expiry_date: string;
+  visa_number: string;
+  country_entry_date: string;
+  residence_city_country: string;
+  phone: string;
+  email: string;
+  company_name: string;
+  company_nif: string;
+  room_number: string;
+  room_type: '' | 'Single' | 'Vip' | 'Casal' | 'W';
+  adults: string;
+  children: string;
+  checkin_datetime: string;
+  checkout_datetime: string;
+  nights: string;
+  vehicle_plate: string;
+  purpose_of_visit: '' | 'Lazer' | 'Negócios' | 'Evento' | 'Outro';
+  daily_rate: string;
+  payment_method: '' | 'TPA' | 'Dinheiro' | 'Transf.' | 'Empres';
+  guest_signature_data: string;
+  receptionist_name: string;
+  receptionist_signature_data: string;
+  key_delivered: boolean;
+  key_count: string;
+  id_copy_attached: boolean | null;
+  key_returned: boolean;
+  checkout_verified_by: string;
+  signed_day: string;
+  signed_month: string;
+  signed_year: string;
+  attached_documents: AttachedRegistrationDocument[];
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}

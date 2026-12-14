@@ -1,0 +1,462 @@
+-- =============================================================================
+-- Aurelia HMS — PostgreSQL Schema (Compatible with PostgreSQL 14 - 18+)
+-- Vendor-agnostic DDL: works on local PostgreSQL, VPS, Docker, Railway,
+-- Neon, Supabase, AWS RDS, or any standard PostgreSQL server.
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  checksum TEXT NOT NULL,
+  applied_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS hotel_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  hotel_name TEXT NOT NULL,
+  logo_url TEXT DEFAULT '',
+  address TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL,
+  nif TEXT DEFAULT '5410008912',
+  currency TEXT NOT NULL DEFAULT 'AOA',
+  exchange_rates_json TEXT NOT NULL DEFAULT '{"AOA":1,"USD":0.00108,"EUR":0.00101}',
+  language TEXT NOT NULL DEFAULT 'pt-AO',
+  timezone TEXT NOT NULL DEFAULT 'Africa/Luanda',
+  tax_rate DOUBLE PRECISION NOT NULL DEFAULT 14,
+  invoice_prefix TEXT NOT NULL DEFAULT 'FT',
+  receipt_prefix TEXT NOT NULL DEFAULT 'RC',
+  note_prefix TEXT NOT NULL DEFAULT 'NP',
+  next_doc_number INTEGER NOT NULL DEFAULT 1,
+  invoice_template TEXT NOT NULL DEFAULT 'executive',
+  checkin_time TEXT NOT NULL DEFAULT '14:00',
+  checkout_time TEXT NOT NULL DEFAULT '12:00',
+  cancellation_policy TEXT NOT NULL DEFAULT '',
+  booking_rules TEXT NOT NULL DEFAULT '',
+  payment_methods_json TEXT NOT NULL DEFAULT '[]',
+  auto_backup_hours INTEGER NOT NULL DEFAULT 24,
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL,
+  permissions_json TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  avatar_url TEXT DEFAULT '',
+  last_login TEXT,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER,
+  user_name TEXT NOT NULL,
+  user_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  module TEXT NOT NULL,
+  entity_id TEXT,
+  details TEXT NOT NULL,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS room_categories (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  base_price DOUBLE PRECISION NOT NULL,
+  max_capacity INTEGER NOT NULL DEFAULT 2,
+  default_beds INTEGER NOT NULL DEFAULT 1,
+  amenities_json TEXT NOT NULL DEFAULT '[]',
+  image_url TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id SERIAL PRIMARY KEY,
+  number TEXT NOT NULL UNIQUE,
+  category_id INTEGER NOT NULL REFERENCES room_categories(id),
+  floor INTEGER NOT NULL DEFAULT 1,
+  location_wing TEXT NOT NULL DEFAULT 'Ala Atlântico',
+  capacity INTEGER NOT NULL DEFAULT 2,
+  beds INTEGER NOT NULL DEFAULT 1,
+  price_per_night DOUBLE PRECISION NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Disponível',
+  features_json TEXT NOT NULL DEFAULT '[]',
+  photo_url TEXT NOT NULL DEFAULT '',
+  notes TEXT DEFAULT '',
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS guests (
+  id SERIAL PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  photo_url TEXT DEFAULT '',
+  gender TEXT DEFAULT '',
+  birth_date TEXT DEFAULT '',
+  nationality TEXT DEFAULT 'Angolana',
+  doc_type TEXT NOT NULL DEFAULT 'BI',
+  doc_number TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  whatsapp TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  country TEXT DEFAULT 'Angola',
+  city TEXT DEFAULT 'Luanda',
+  preferences TEXT DEFAULT '',
+  notes TEXT DEFAULT '',
+  is_vip INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+  id SERIAL PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  guest_id INTEGER NOT NULL REFERENCES guests(id),
+  room_id INTEGER NOT NULL REFERENCES rooms(id),
+  channel TEXT NOT NULL DEFAULT 'Presencial',
+  check_in_date TEXT NOT NULL,
+  check_out_date TEXT NOT NULL,
+  actual_check_in TEXT,
+  actual_check_out TEXT,
+  adults INTEGER NOT NULL DEFAULT 1,
+  children INTEGER NOT NULL DEFAULT 0,
+  companions_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'Confirmada',
+  nightly_rate DOUBLE PRECISION NOT NULL,
+  discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  deposit_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
+  total_room_amount DOUBLE PRECISION NOT NULL,
+  notes TEXT DEFAULT '',
+  confirmation_sent_at TEXT,
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS room_charges (
+  id SERIAL PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  room_id INTEGER NOT NULL REFERENCES rooms(id),
+  source TEXT NOT NULL,
+  description TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL DEFAULT 1,
+  unit_price DOUBLE PRECISION NOT NULL,
+  total_amount DOUBLE PRECISION NOT NULL,
+  reference_id INTEGER,
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id SERIAL PRIMARY KEY,
+  doc_number TEXT NOT NULL UNIQUE,
+  doc_type TEXT NOT NULL,
+  reservation_id INTEGER REFERENCES reservations(id),
+  guest_id INTEGER REFERENCES guests(id),
+  issue_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  subtotal DOUBLE PRECISION NOT NULL,
+  discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  tax_rate DOUBLE PRECISION NOT NULL DEFAULT 14,
+  tax_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  total_amount DOUBLE PRECISION NOT NULL,
+  paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'Pendente',
+  items_json TEXT NOT NULL DEFAULT '[]',
+  notes TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  reservation_id INTEGER REFERENCES reservations(id),
+  guest_id INTEGER REFERENCES guests(id),
+  amount DOUBLE PRECISION NOT NULL,
+  method TEXT NOT NULL,
+  reference TEXT DEFAULT '',
+  payment_date TEXT NOT NULL,
+  notes TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS financial_transactions (
+  id SERIAL PRIMARY KEY,
+  type TEXT NOT NULL,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount DOUBLE PRECISION NOT NULL,
+  due_date TEXT NOT NULL,
+  paid_date TEXT,
+  status TEXT NOT NULL DEFAULT 'Pago',
+  payment_method TEXT NOT NULL DEFAULT 'Multicaixa',
+  reference_type TEXT,
+  reference_id INTEGER,
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS suppliers (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  nif TEXT DEFAULT '',
+  phone TEXT NOT NULL,
+  email TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'Geral'
+);
+
+CREATE TABLE IF NOT EXISTS stock_items (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  sku TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'un',
+  quantity DOUBLE PRECISION NOT NULL DEFAULT 0,
+  min_stock DOUBLE PRECISION NOT NULL DEFAULT 5,
+  unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+  expiry_date TEXT,
+  supplier_id INTEGER REFERENCES suppliers(id),
+  location TEXT DEFAULT 'Armazém Central',
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id SERIAL PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  quantity DOUBLE PRECISION NOT NULL,
+  reason TEXT NOT NULL,
+  unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+  supplier_id INTEGER REFERENCES suppliers(id),
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS pos_products (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  price DOUBLE PRECISION NOT NULL,
+  cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+  stock_item_id INTEGER REFERENCES stock_items(id),
+  is_available INTEGER NOT NULL DEFAULT 1,
+  description TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pos_tables (
+  id SERIAL PRIMARY KEY,
+  number TEXT NOT NULL UNIQUE,
+  area TEXT NOT NULL,
+  capacity INTEGER NOT NULL DEFAULT 4,
+  status TEXT NOT NULL DEFAULT 'Livre'
+);
+
+CREATE TABLE IF NOT EXISTS pos_orders (
+  id SERIAL PRIMARY KEY,
+  order_code TEXT NOT NULL UNIQUE,
+  table_id INTEGER REFERENCES pos_tables(id),
+  reservation_id INTEGER REFERENCES reservations(id),
+  guest_id INTEGER REFERENCES guests(id),
+  status TEXT NOT NULL DEFAULT 'Aberto',
+  payment_mode TEXT NOT NULL DEFAULT 'Imediato',
+  payment_method TEXT,
+  subtotal DOUBLE PRECISION NOT NULL DEFAULT 0,
+  tax_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  notes TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  closed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pos_order_items (
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES pos_orders(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES pos_products(id),
+  product_name TEXT NOT NULL,
+  quantity INTEGER NOT NULL,
+  unit_price DOUBLE PRECISION NOT NULL,
+  total_price DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS employees (
+  id SERIAL PRIMARY KEY,
+  employee_code TEXT DEFAULT '',
+  full_name TEXT NOT NULL,
+  photo_url TEXT DEFAULT '',
+  birth_date TEXT DEFAULT '',
+  gender TEXT DEFAULT '',
+  marital_status TEXT DEFAULT '',
+  nationality TEXT DEFAULT 'Angolana',
+  doc_type TEXT DEFAULT 'BI',
+  doc_number TEXT DEFAULT '',
+  doc_issue_date TEXT DEFAULT '',
+  doc_expiry_date TEXT DEFAULT '',
+  nif TEXT DEFAULT '',
+  inss_number TEXT DEFAULT '',
+  health_card_expiry TEXT DEFAULT '',
+  criminal_record_status TEXT DEFAULT 'Válido',
+  role_title TEXT NOT NULL,
+  department TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  alt_phone TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  city TEXT DEFAULT 'Luanda',
+  emergency_contact_name TEXT DEFAULT '',
+  emergency_contact_phone TEXT DEFAULT '',
+  contract_type TEXT DEFAULT 'Tempo Indeterminado',
+  contract_end_date TEXT DEFAULT '',
+  salary DOUBLE PRECISION NOT NULL DEFAULT 0,
+  allowances DOUBLE PRECISION NOT NULL DEFAULT 0,
+  shift TEXT NOT NULL,
+  schedule_days TEXT NOT NULL DEFAULT 'Seg - Sáb',
+  hire_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Ativo',
+  bank_name TEXT DEFAULT '',
+  bank_account_holder TEXT DEFAULT '',
+  bank_account_number TEXT DEFAULT '',
+  iban TEXT DEFAULT '',
+  payment_preference TEXT DEFAULT 'Transferência Bancária',
+  documents_json TEXT NOT NULL DEFAULT '[]',
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS employee_attendance (
+  id SERIAL PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  status TEXT NOT NULL,
+  check_in_time TEXT DEFAULT '',
+  check_out_time TEXT DEFAULT '',
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS employee_leaves (
+  id SERIAL PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pendente',
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS housekeeping_tasks (
+  id SERIAL PRIMARY KEY,
+  room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  assigned_employee_id INTEGER REFERENCES employees(id),
+  task_type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pendente',
+  priority TEXT NOT NULL DEFAULT 'Normal',
+  scheduled_date TEXT NOT NULL,
+  completed_at TEXT,
+  inspected_by TEXT,
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS maintenance_tickets (
+  id SERIAL PRIMARY KEY,
+  room_id INTEGER REFERENCES rooms(id),
+  area TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  photo_url TEXT DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'Média',
+  assigned_employee_id INTEGER REFERENCES employees(id),
+  status TEXT NOT NULL DEFAULT 'Aberto',
+  cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+  opened_at TEXT NOT NULL,
+  resolved_at TEXT,
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS backups (
+  id SERIAL PRIMARY KEY,
+  filename TEXT NOT NULL,
+  type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  data_json TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS guest_registration_cards (
+  id SERIAL PRIMARY KEY,
+  reg_number TEXT NOT NULL UNIQUE,
+  guest_id INTEGER REFERENCES guests(id) ON DELETE SET NULL,
+  reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+  full_name TEXT NOT NULL DEFAULT '',
+  birth_date TEXT NOT NULL DEFAULT '',
+  nationality TEXT NOT NULL DEFAULT '',
+  gender TEXT NOT NULL DEFAULT '',
+  occupation TEXT NOT NULL DEFAULT '',
+  doc_type TEXT NOT NULL DEFAULT '',
+  doc_number TEXT NOT NULL DEFAULT '',
+  doc_expiry_date TEXT NOT NULL DEFAULT '',
+  visa_number TEXT NOT NULL DEFAULT '',
+  country_entry_date TEXT NOT NULL DEFAULT '',
+  residence_city_country TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  company_name TEXT NOT NULL DEFAULT '',
+  company_nif TEXT NOT NULL DEFAULT '',
+  room_number TEXT NOT NULL DEFAULT '',
+  room_type TEXT NOT NULL DEFAULT '',
+  adults TEXT NOT NULL DEFAULT '',
+  children TEXT NOT NULL DEFAULT '',
+  checkin_datetime TEXT NOT NULL DEFAULT '',
+  checkout_datetime TEXT NOT NULL DEFAULT '',
+  nights TEXT NOT NULL DEFAULT '',
+  vehicle_plate TEXT NOT NULL DEFAULT '',
+  purpose_of_visit TEXT NOT NULL DEFAULT '',
+  daily_rate TEXT NOT NULL DEFAULT '',
+  payment_method TEXT NOT NULL DEFAULT '',
+  guest_signature_data TEXT NOT NULL DEFAULT '',
+  receptionist_name TEXT NOT NULL DEFAULT '',
+  receptionist_signature_data TEXT NOT NULL DEFAULT '',
+  key_delivered INTEGER NOT NULL DEFAULT 0,
+  key_count TEXT NOT NULL DEFAULT '',
+  id_copy_attached INTEGER,
+  key_returned INTEGER NOT NULL DEFAULT 0,
+  checkout_verified_by TEXT NOT NULL DEFAULT '',
+  signed_day TEXT NOT NULL DEFAULT '',
+  signed_month TEXT NOT NULL DEFAULT '',
+  signed_year TEXT NOT NULL DEFAULT '',
+  attached_documents_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+-- Indexes for common queries
+CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users (lower(email));
+CREATE INDEX IF NOT EXISTS idx_reservations_dates_status ON reservations (room_id, status, check_in_date, check_out_date);
+CREATE INDEX IF NOT EXISTS idx_reservations_guest ON reservations (guest_id);
+CREATE INDEX IF NOT EXISTS idx_room_charges_reservation ON room_charges (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_reservation ON invoices (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments (invoice_id);
+CREATE INDEX IF NOT EXISTS idx_payments_guest ON payments (guest_id);
+CREATE INDEX IF NOT EXISTS idx_financial_tx_dates ON financial_transactions (type, status, paid_date, due_date);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements (item_id);
+CREATE INDEX IF NOT EXISTS idx_pos_order_items_order ON pos_order_items (order_id);
+CREATE INDEX IF NOT EXISTS idx_housekeeping_status ON housekeeping_tasks (status, scheduled_date);
+CREATE INDEX IF NOT EXISTS idx_maintenance_status ON maintenance_tickets (status);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id DESC);
+CREATE INDEX IF NOT EXISTS idx_reg_cards_guest ON guest_registration_cards (guest_id);
+CREATE INDEX IF NOT EXISTS idx_reg_cards_reservation ON guest_registration_cards (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_reg_cards_created ON guest_registration_cards (id DESC);

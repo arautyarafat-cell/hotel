@@ -1,0 +1,895 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Calendar as CalendarIcon,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  List,
+  MailCheck,
+  Pencil,
+  Plus,
+  Search,
+  XCircle,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { diffDays, formatCurrency, formatDatePT, todayLuandaISO } from '../lib/format';
+import type {
+  Guest,
+  HotelSettings,
+  Reservation,
+  ReservationChannel,
+  Room,
+  RoomCategory,
+} from '../types/hms';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { DataTable, type Column } from './ui/DataTable';
+import { Modal } from './ui/Modal';
+
+interface ReservationsModuleProps {
+  settings: HotelSettings;
+  canCreate: boolean;
+  canEdit: boolean;
+  onNotify: (type: 'success' | 'error', text: string) => void;
+}
+
+const STATUS_TONE: Record<string, { dot: string; text: string }> = {
+  Pendente: { dot: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400' },
+  Confirmada: { dot: 'bg-sky-500', text: 'text-sky-700 dark:text-sky-400' },
+  'Check-in': { dot: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-400' },
+  'Check-out': { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400' },
+  Cancelada: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
+};
+
+function addDaysISO(iso: string, offset: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+
+export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
+  settings,
+  canCreate,
+  canEdit,
+  onNotify,
+}) => {
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [categories, setCategories] = useState<RoomCategory[]>([]);
+  const [guests, setGuests] = useState<Guest[]>([]);
+  const [, setLoading] = useState(true);
+
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+  const [calScale, setCalScale] = useState<'day' | 'week' | 'month'>('week');
+  const [calAnchor, setCalAnchor] = useState<string>(todayLuandaISO());
+  const [statusFilter, setStatusFilter] = useState<string>('Todas');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Reservation | null>(null);
+  const [availableRooms, setAvailableRooms] = useState<Room[]>([]);
+  const [checkingAvail, setCheckingAvail] = useState(false);
+
+  const [form, setForm] = useState({
+    guest_id: 0,
+    category_id: 0,
+    room_id: 0,
+    channel: 'Presencial' as ReservationChannel,
+    check_in_date: todayLuandaISO(),
+    check_out_date: addDaysISO(todayLuandaISO(), 2),
+    adults: 1,
+    children: 0,
+    nightly_rate: 65000,
+    discount_amount: 0,
+    deposit_paid: 0,
+    payment_method: 'Multicaixa',
+    notes: '',
+  });
+
+  const [quickGuestOpen, setQuickGuestOpen] = useState(false);
+  const [quickGuest, setQuickGuest] = useState({ full_name: '', doc_type: 'BI', doc_number: '', phone: '' });
+
+  const [cancelTarget, setCancelTarget] = useState<Reservation | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [resvRes, rmRes, catRes, gRes] = await Promise.all([
+        apiFetch<{ reservations: Reservation[] }>('/api/reservations'),
+        apiFetch<{ rooms: Room[] }>('/api/rooms'),
+        apiFetch<{ categories: RoomCategory[] }>('/api/room-categories'),
+        apiFetch<{ guests: Guest[] }>('/api/guests'),
+      ]);
+      setReservations(resvRes.reservations);
+      setRooms(rmRes.rooms);
+      setCategories(catRes.categories);
+      setGuests(gRes.guests);
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar reservas.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const searchAvailability = async (
+    checkIn: string,
+    checkOut: string,
+    catId: number,
+    selectedRoomId = form.room_id,
+    editingTarget: Reservation | null = editing,
+  ) => {
+    if (!checkIn || !checkOut || checkOut <= checkIn) return;
+    setCheckingAvail(true);
+    try {
+      const params = new URLSearchParams({ checkIn, checkOut });
+      if (catId > 0) params.set('categoryId', String(catId));
+      const res = await apiFetch<{ rooms: Room[] }>(`/api/rooms/available?${params.toString()}`);
+      let list = res.rooms;
+      if (editingTarget) {
+        const currentRoom = rooms.find((r) => r.id === editingTarget.room_id);
+        if (currentRoom && !list.some((r) => r.id === currentRoom.id)) {
+          list = [currentRoom, ...list];
+        }
+      }
+      setAvailableRooms(list);
+      if (list.length > 0 && !list.some((r) => r.id === selectedRoomId)) {
+        setForm((f) => ({ ...f, room_id: list[0].id, nightly_rate: list[0].price_per_night }));
+      }
+    } catch (e) {
+      onNotify('error', e instanceof Error ? e.message : 'Erro ao pesquisar disponibilidade.');
+    } finally {
+      setCheckingAvail(false);
+    }
+  };
+
+  const openCreate = () => {
+    const ci = todayLuandaISO();
+    const co = addDaysISO(ci, 2);
+    setEditing(null);
+    setForm({
+      guest_id: guests[0]?.id || 0,
+      category_id: 0,
+      room_id: 0,
+      channel: 'Presencial',
+      check_in_date: ci,
+      check_out_date: co,
+      adults: 1,
+      children: 0,
+      nightly_rate: 65000,
+      discount_amount: 0,
+      deposit_paid: 0,
+      payment_method: settings.payment_methods[0] || 'Multicaixa',
+      notes: '',
+    });
+    setModalOpen(true);
+    searchAvailability(ci, co, 0, 0, null);
+  };
+
+  const openEdit = (r: Reservation) => {
+    setEditing(r);
+    setForm({
+      guest_id: r.guest_id,
+      category_id: 0,
+      room_id: r.room_id,
+      channel: r.channel,
+      check_in_date: r.check_in_date,
+      check_out_date: r.check_out_date,
+      adults: r.adults,
+      children: r.children,
+      nightly_rate: r.nightly_rate,
+      discount_amount: r.discount_amount,
+      deposit_paid: r.deposit_paid,
+      payment_method: 'Multicaixa',
+      notes: r.notes || '',
+    });
+    setModalOpen(true);
+    searchAvailability(r.check_in_date, r.check_out_date, 0, r.room_id, r);
+  };
+
+  const handleQuickGuest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickGuest.full_name.trim() || !quickGuest.doc_number.trim() || !quickGuest.phone.trim()) {
+      onNotify('error', 'Preencha o nome completo, documento e telefone do hóspede.');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ id: number }>('/api/guests', {
+        method: 'POST',
+        body: JSON.stringify(quickGuest),
+      });
+      const gRes = await apiFetch<{ guests: Guest[] }>('/api/guests');
+      setGuests(gRes.guests);
+      setForm((f) => ({ ...f, guest_id: res.id }));
+      setQuickGuestOpen(false);
+      setQuickGuest({ full_name: '', doc_type: 'BI', doc_number: '', phone: '' });
+      onNotify('success', 'Hóspede criado e selecionado.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao criar hóspede.');
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.guest_id || !form.room_id) {
+      onNotify('error', 'Selecione o hóspede e um quarto disponível.');
+      return;
+    }
+    if (!form.check_in_date || !form.check_out_date || form.check_out_date <= form.check_in_date) {
+      onNotify('error', 'A data de check-out deve ser posterior à data de check-in.');
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editing) {
+        await apiFetch(`/api/reservations/${editing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...form, status: editing.status }),
+        });
+        onNotify('success', `Reserva ${editing.code} atualizada.`);
+      } else {
+        const res = await apiFetch<{ code: string }>('/api/reservations', {
+          method: 'POST',
+          body: JSON.stringify(form),
+        });
+        onNotify('success', `Reserva ${res.code} criada com sucesso.`);
+      }
+      setModalOpen(false);
+      await load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao guardar reserva.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAction = async (r: Reservation, action: 'confirm' | 'cancel' | 'send_confirmation') => {
+    setSaving(true);
+    try {
+      await apiFetch(`/api/reservations/${r.id}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      const msg =
+        action === 'confirm'
+          ? `Reserva ${r.code} confirmada.`
+          : action === 'cancel'
+            ? `Reserva ${r.code} cancelada.`
+            : `Confirmação da reserva ${r.code} enviada ao hóspede.`;
+      onNotify('success', msg);
+      setCancelTarget(null);
+      await load();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro na operação.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const nights = diffDays(form.check_in_date, form.check_out_date);
+  const estimatedTotal = Math.max(0, nights * form.nightly_rate - form.discount_amount);
+  const filteredList = reservations.filter((r) => statusFilter === 'Todas' || r.status === statusFilter);
+
+  const calendarDays = useMemo(() => {
+    const count = calScale === 'day' ? 1 : calScale === 'week' ? 7 : 15;
+    return Array.from({ length: count }).map((_, i) => addDaysISO(calAnchor, i));
+  }, [calAnchor, calScale]);
+
+  const columns: Column<Reservation>[] = [
+    {
+      key: 'code',
+      header: 'Código',
+      render: (r) => (
+        <div>
+          <p className="font-mono font-semibold text-slate-900 dark:text-white">{r.code}</p>
+          <p className="text-[11px] text-slate-400">{r.channel}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'guest',
+      header: 'Hóspede',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-white">{r.guest_name}</p>
+          <p className="text-[11px] text-slate-400 font-mono">{r.guest_phone}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'room',
+      header: 'Alojamento',
+      render: (r) => (
+        <span>
+          Quarto <strong className="font-mono">{r.room_number}</strong> · {r.category_name}
+        </span>
+      ),
+    },
+    {
+      key: 'dates',
+      header: 'Estadia',
+      render: (r) => (
+        <div>
+          <p className="font-mono text-xs">
+            {formatDatePT(r.check_in_date)} → {formatDatePT(r.check_out_date)}
+          </p>
+          <p className="text-[11px] text-slate-400">{diffDays(r.check_in_date, r.check_out_date)} noite(s)</p>
+        </div>
+      ),
+    },
+    {
+      key: 'total',
+      header: 'Total Quarto',
+      align: 'right',
+      render: (r) => (
+        <div>
+          <p className="font-mono font-semibold">{formatCurrency(r.total_room_amount, settings)}</p>
+          {r.deposit_paid > 0 && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono">
+              Sinal: {formatCurrency(r.deposit_paid, settings)}
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Estado',
+      render: (r) => {
+        const tone = STATUS_TONE[r.status] || STATUS_TONE.Pendente;
+        return (
+          <span className={`inline-flex items-center gap-1.5 font-medium text-xs ${tone.text}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${tone.dot}`} />
+            {r.status}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: 'Ações',
+      align: 'right',
+      render: (r) => (
+        <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {canEdit && r.status === 'Pendente' && (
+            <button
+              type="button"
+              onClick={() => handleAction(r, 'confirm')}
+              className="p-1.5 rounded-md text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+              title="Confirmar Reserva"
+            >
+              <Check className="w-4 h-4" />
+            </button>
+          )}
+          {canEdit && r.status !== 'Cancelada' && (
+            <button
+              type="button"
+              onClick={() => handleAction(r, 'send_confirmation')}
+              className="p-1.5 rounded-md text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+              title={r.confirmation_sent_at ? 'Reenviar Confirmação' : 'Enviar Confirmação'}
+            >
+              <MailCheck className="w-4 h-4" />
+            </button>
+          )}
+          {canEdit && (r.status === 'Pendente' || r.status === 'Confirmada') && (
+            <>
+              <button
+                type="button"
+                onClick={() => openEdit(r)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-[#B3883F] dark:hover:text-[#D1AC66] hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                title="Editar Reserva"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancelTarget(r)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                title="Cancelar Reserva"
+              >
+                <XCircle className="w-4 h-4" />
+              </button>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-[11px] uppercase tracking-[0.16em] text-[#B3883F] dark:text-[#D1AC66] font-semibold">
+            Central de Reservas
+          </p>
+          <h2 className="font-display text-3xl font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
+            Reservas &amp; Calendário
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 dark:bg-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === 'list'
+                  ? 'bg-white dark:bg-[#0C1424] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Lista
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === 'calendar'
+                  ? 'bg-white dark:bg-[#0C1424] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <CalendarIcon className="w-3.5 h-3.5" />
+              Calendário
+            </button>
+          </div>
+
+          {canCreate && (
+            <button type="button" onClick={openCreate} className="hms-btn-primary">
+              <Plus className="w-3.5 h-3.5" />
+              Nova Reserva
+            </button>
+          )}
+        </div>
+      </div>
+
+      {viewMode === 'list' ? (
+        <>
+          <div className="flex flex-wrap items-center gap-5 border-b border-slate-200/80 dark:border-white/[0.07]">
+            {(['Todas', 'Pendente', 'Confirmada', 'Check-in', 'Check-out', 'Cancelada'] as const).map((st) => {
+              const active = statusFilter === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`pb-3 text-xs font-medium border-b-2 transition-colors whitespace-nowrap -mb-px ${
+                    active
+                      ? 'border-[#0A1628] dark:border-[#D1AC66] text-slate-900 dark:text-white font-semibold'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              );
+            })}
+          </div>
+
+          <DataTable
+            data={filteredList}
+            columns={columns}
+            rowKey={(r) => r.id}
+            searchPlaceholder="Pesquisar por código, hóspede ou quarto..."
+            searchFilter={(r, q) =>
+              r.code.toLowerCase().includes(q) ||
+              (r.guest_name || '').toLowerCase().includes(q) ||
+              (r.room_number || '').toLowerCase().includes(q)
+            }
+          />
+        </>
+      ) : (
+        <div className="hms-surface overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200/75 dark:border-white/[0.07]">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCalAnchor(addDaysISO(calAnchor, calScale === 'day' ? -1 : -7))}
+                className="p-1.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalAnchor(todayLuandaISO())}
+                className="hms-btn-secondary py-1.5"
+              >
+                Hoje
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalAnchor(addDaysISO(calAnchor, calScale === 'day' ? 1 : 7))}
+                className="p-1.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <span className="ml-2 font-mono text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                {formatDatePT(calendarDays[0])} — {formatDatePT(calendarDays[calendarDays.length - 1])}
+              </span>
+            </div>
+
+            <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 dark:bg-white/[0.06]">
+              {([
+                { id: 'day', label: 'Diária' },
+                { id: 'week', label: 'Semanal' },
+                { id: 'month', label: 'Mensal (15d)' },
+              ] as const).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setCalScale(s.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    calScale === s.id
+                      ? 'bg-white dark:bg-[#0C1424] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-[#FAFAF8] dark:bg-white/[0.02] border-b border-slate-200/80 dark:border-white/[0.07]">
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-400 min-w-[140px]">
+                    Quarto
+                  </th>
+                  {calendarDays.map((d) => (
+                    <th
+                      key={d}
+                      className={`px-2 py-3 text-center font-mono text-[11px] font-medium tabular-nums min-w-[90px] ${
+                        d === todayLuandaISO() ? 'text-[#B3883F] dark:text-[#D1AC66] font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {formatDatePT(d).slice(0, 5)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/[0.05]">
+                {rooms.map((rm) => (
+                  <tr key={rm.id}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-white border-r border-slate-100 dark:border-white/[0.05]">
+                      <div className="font-mono text-xs font-semibold">Quarto {rm.number}</div>
+                      <div className="text-[11px] text-slate-400">{rm.category_name}</div>
+                    </td>
+                    {calendarDays.map((day) => {
+                      const match = reservations.find(
+                        (res) =>
+                          res.room_id === rm.id &&
+                          res.status !== 'Cancelada' &&
+                          res.check_in_date <= day &&
+                          res.check_out_date > day,
+                      );
+                      return (
+                        <td key={day} className="p-1 border-r border-slate-100/80 dark:border-white/[0.04]">
+                          {match ? (
+                            <div
+                              onClick={() => {
+                                if (canEdit && (match.status === 'Pendente' || match.status === 'Confirmada')) {
+                                  openEdit(match);
+                                }
+                              }}
+                              className={`px-2 py-1.5 rounded-md text-[11px] font-medium truncate transition-opacity ${
+                                canEdit && (match.status === 'Pendente' || match.status === 'Confirmada')
+                                  ? 'cursor-pointer hover:opacity-90'
+                                  : 'cursor-default'
+                              } ${
+                                match.status === 'Check-in'
+                                  ? 'bg-[#0A1628] text-white dark:bg-[#D1AC66] dark:text-[#060B14]'
+                                  : match.status === 'Confirmada'
+                                    ? 'bg-[#B3883F]/15 text-[#8A6421] dark:bg-[#D1AC66]/20 dark:text-[#D1AC66]'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-white/[0.08] dark:text-slate-300'
+                              }`}
+                              title={`${match.code} · ${match.guest_name} (${match.status})`}
+                            >
+                              {match.guest_name?.split(' ')[0]}
+                            </div>
+                          ) : (
+                            <div className="h-7" />
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Create/Edit Reservation Modal */}
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? `Editar Reserva ${editing.code}` : 'Nova Reserva'}
+        subtitle="Pesquisa automática de disponibilidade sem sobreposição"
+        size="lg"
+        footer={
+          <>
+            <button type="button" onClick={() => setModalOpen(false)} className="hms-btn-secondary">
+              Cancelar
+            </button>
+            <button type="submit" form="reservation-form" disabled={saving} className="hms-btn-primary">
+              {saving ? 'A guardar...' : editing ? 'Guardar Alterações' : 'Confirmar Reserva'}
+            </button>
+          </>
+        }
+      >
+        <form id="reservation-form" onSubmit={handleSave} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label className="hms-label">Data de Entrada</label>
+              <input
+                type="date"
+                required
+                value={form.check_in_date}
+                onChange={(e) => {
+                  const ci = e.target.value;
+                  setForm({ ...form, check_in_date: ci });
+                  searchAvailability(ci, form.check_out_date, form.category_id);
+                }}
+                className="hms-input font-mono"
+              />
+            </div>
+            <div>
+              <label className="hms-label">Data de Saída</label>
+              <input
+                type="date"
+                required
+                value={form.check_out_date}
+                onChange={(e) => {
+                  const co = e.target.value;
+                  setForm({ ...form, check_out_date: co });
+                  searchAvailability(form.check_in_date, co, form.category_id);
+                }}
+                className="hms-input font-mono"
+              />
+            </div>
+            <div>
+              <label className="hms-label">Filtrar Categoria</label>
+              <div className="flex gap-1.5">
+                <select
+                  value={form.category_id}
+                  onChange={(e) => {
+                    const cId = Number(e.target.value);
+                    setForm({ ...form, category_id: cId });
+                    searchAvailability(form.check_in_date, form.check_out_date, cId);
+                  }}
+                  className="hms-input flex-1"
+                >
+                  <option value={0}>Todas</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => searchAvailability(form.check_in_date, form.check_out_date, form.category_id)}
+                  className="hms-btn-secondary px-2.5"
+                  title="Atualizar Disponibilidade"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="hms-label">
+                Quarto Disponível ({checkingAvail ? 'A pesquisar...' : `${availableRooms.length} livre(s)`})
+              </label>
+              <select
+                required
+                value={form.room_id}
+                onChange={(e) => {
+                  const rId = Number(e.target.value);
+                  const rm = availableRooms.find((r) => r.id === rId);
+                  setForm({
+                    ...form,
+                    room_id: rId,
+                    nightly_rate: rm ? rm.price_per_night : form.nightly_rate,
+                  });
+                }}
+                className="hms-input"
+              >
+                <option value={0}>Selecionar quarto...</option>
+                {availableRooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    Quarto {r.number} ({r.category_name}) — {formatCurrency(r.price_per_night, settings)}/noite
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="hms-label mb-0">Hóspede</label>
+                <button
+                  type="button"
+                  onClick={() => setQuickGuestOpen(!quickGuestOpen)}
+                  className="text-[11px] font-medium text-[#B3883F] dark:text-[#D1AC66] hover:underline"
+                >
+                  {quickGuestOpen ? 'Fechar registo rápido' : '+ Novo Hóspede'}
+                </button>
+              </div>
+              <select
+                required
+                value={form.guest_id}
+                onChange={(e) => setForm({ ...form, guest_id: Number(e.target.value) })}
+                className="hms-input"
+              >
+                <option value={0}>Selecionar hóspede...</option>
+                {guests.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.full_name} ({g.doc_type}: {g.doc_number})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {quickGuestOpen && (
+            <div className="p-4 rounded-xl bg-[#FAFAF8] dark:bg-[#070D19] border border-slate-200/80 dark:border-white/[0.08] grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="hms-label">Nome Completo</label>
+                <input
+                  type="text"
+                  value={quickGuest.full_name}
+                  onChange={(e) => setQuickGuest({ ...quickGuest, full_name: e.target.value })}
+                  className="hms-input"
+                />
+              </div>
+              <div>
+                <label className="hms-label">Documento (BI/Pass.)</label>
+                <input
+                  type="text"
+                  value={quickGuest.doc_number}
+                  onChange={(e) => setQuickGuest({ ...quickGuest, doc_number: e.target.value })}
+                  className="hms-input font-mono"
+                />
+              </div>
+              <div>
+                <label className="hms-label">Telefone</label>
+                <input
+                  type="text"
+                  value={quickGuest.phone}
+                  onChange={(e) => setQuickGuest({ ...quickGuest, phone: e.target.value })}
+                  className="hms-input font-mono"
+                />
+              </div>
+              <button type="button" onClick={handleQuickGuest} className="hms-btn-primary py-2">
+                Registar Hóspede
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+            <div>
+              <label className="hms-label">Canal</label>
+              <select
+                value={form.channel}
+                onChange={(e) => setForm({ ...form, channel: e.target.value as ReservationChannel })}
+                className="hms-input"
+              >
+                <option value="Presencial">Presencial</option>
+                <option value="Telefone">Telefone</option>
+                <option value="Online">Online</option>
+              </select>
+            </div>
+            <div>
+              <label className="hms-label">Adultos</label>
+              <input
+                type="number"
+                min={1}
+                value={form.adults}
+                onChange={(e) => setForm({ ...form, adults: Number(e.target.value) })}
+                className="hms-input font-mono"
+              />
+            </div>
+            <div>
+              <label className="hms-label">Crianças</label>
+              <input
+                type="number"
+                min={0}
+                value={form.children}
+                onChange={(e) => setForm({ ...form, children: Number(e.target.value) })}
+                className="hms-input font-mono"
+              />
+            </div>
+            <div>
+              <label className="hms-label">Tarifa / Noite</label>
+              <input
+                type="number"
+                min={0}
+                value={form.nightly_rate}
+                onChange={(e) => setForm({ ...form, nightly_rate: Number(e.target.value) })}
+                className="hms-input font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label className="hms-label">Desconto (AOA)</label>
+              <input
+                type="number"
+                min={0}
+                value={form.discount_amount}
+                onChange={(e) => setForm({ ...form, discount_amount: Number(e.target.value) })}
+                className="hms-input font-mono"
+              />
+            </div>
+            {!editing && (
+              <>
+                <div>
+                  <label className="hms-label">Sinal Pago Agora</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.deposit_paid}
+                    onChange={(e) => setForm({ ...form, deposit_paid: Number(e.target.value) })}
+                    className="hms-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="hms-label">Método do Sinal</label>
+                  <select
+                    value={form.payment_method}
+                    onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
+                    className="hms-input"
+                  >
+                    {settings.payment_methods.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div>
+            <label className="hms-label">Observações</label>
+            <textarea
+              rows={2}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              className="hms-input"
+            />
+          </div>
+
+          <div className="pt-3 border-t border-slate-200/75 dark:border-white/[0.07] flex items-center justify-between text-sm tabular-nums">
+            <span className="text-slate-500 dark:text-slate-400">
+              Estimativa da Estadia ({nights} noite{nights > 1 ? 's' : ''})
+            </span>
+            <span className="font-mono text-lg font-semibold text-slate-900 dark:text-white">
+              {formatCurrency(estimatedTotal, settings)}
+            </span>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!cancelTarget}
+        title="Cancelar Reserva"
+        message={`Confirma o cancelamento da reserva ${cancelTarget?.code} para ${cancelTarget?.guest_name}? O quarto ficará disponível imediatamente.`}
+        confirmLabel="Sim, Cancelar Reserva"
+        loading={saving}
+        onConfirm={() => cancelTarget && handleAction(cancelTarget, 'cancel')}
+        onCancel={() => setCancelTarget(null)}
+      />
+    </div>
+  );
+};
