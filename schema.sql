@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL,
   permissions_json TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
+  token_version INTEGER NOT NULL DEFAULT 1,
   avatar_url TEXT DEFAULT '',
   last_login TEXT,
   created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
@@ -460,3 +461,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id DESC);
 CREATE INDEX IF NOT EXISTS idx_reg_cards_guest ON guest_registration_cards (guest_id);
 CREATE INDEX IF NOT EXISTS idx_reg_cards_reservation ON guest_registration_cards (reservation_id);
 CREATE INDEX IF NOT EXISTS idx_reg_cards_created ON guest_registration_cards (id DESC);
+
+CREATE SEQUENCE IF NOT EXISTS reservation_code_seq;
+CREATE SEQUENCE IF NOT EXISTS pos_order_code_seq;
+CREATE SEQUENCE IF NOT EXISTS reg_card_code_seq;

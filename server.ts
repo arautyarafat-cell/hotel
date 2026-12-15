@@ -1,9 +1,9 @@
 import 'dotenv/config';
+import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
-import { asyncHandler } from './server/auth.ts';
+import { asyncHandler, HttpError } from './server/auth.ts';
 import { closeDatabase, createBackupSnapshot, db, initializeSchema, seedInitialHotelData } from './server/db.ts';
 import { registerCoreRoutes } from './server/routes.ts';
 import { registerOperationsRoutes } from './server/routesOperations.ts';
@@ -47,17 +47,52 @@ async function startServer() {
   await initializeSchema();
   await seedInitialHotelData();
 
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const hasDist = fs.existsSync(distDir);
+  const isProdEnv = process.env.NODE_ENV === 'production';
+  const isProd = isProdEnv && hasDist;
+
+  if (isProdEnv && !hasDist) {
+    console.warn('[Aurelia HMS] AVISO: NODE_ENV=production mas a pasta dist/ não existe. Execute "npm run build" primeiro.');
+  }
+
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
+  app.use(compression());
   app.use(express.json({ limit: '15mb' }));
 
-  // Basic security headers for online deployment
-  app.use((_req, res, next) => {
+  // Security headers for online deployment
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
+    const proto = req.headers['x-forwarded-proto'];
+    const isHttps = req.secure || (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https');
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    if (isProd) {
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: blob: https:",
+          "connect-src 'self'",
+          "frame-src 'self' data: blob:",
+          "object-src 'self' data: blob:",
+          "base-uri 'self'",
+          "form-action 'self'",
+          "frame-ancestors 'self'",
+        ].join('; '),
+      );
+    }
     next();
   });
 
@@ -81,11 +116,12 @@ async function startServer() {
           timestamp: new Date().toISOString(),
         });
       } catch (err) {
+        console.error('[Aurelia HMS] Falha no healthcheck:', err);
         res.status(503).json({
           ok: false,
           status: 'error',
           database: 'postgresql',
-          error: err instanceof Error ? err.message : 'Database unavailable',
+          error: isProdEnv ? 'Database unavailable' : err instanceof Error ? err.message : 'Database unavailable',
         });
       }
     }),
@@ -103,8 +139,32 @@ async function startServer() {
 
   // Global API error handler
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+
+    const anyErr = err as { type?: string; status?: number; code?: string; message?: string };
+    if (anyErr?.type === 'entity.too.large' || anyErr?.status === 413) {
+      res.status(413).json({ error: 'O pedido excede o tamanho máximo permitido (15 MB).' });
+      return;
+    }
+    if (anyErr?.type === 'entity.parse.failed' || (err instanceof SyntaxError && anyErr?.status === 400)) {
+      res.status(400).json({ error: 'Formato JSON inválido no corpo do pedido.' });
+      return;
+    }
+    if (anyErr?.code === '23505') {
+      res.status(409).json({ error: 'Registo duplicado: já existe um item com este identificador.' });
+      return;
+    }
+    if (anyErr?.code === '23503') {
+      res.status(400).json({ error: 'Referência inválida ou registo associado inexistente.' });
+      return;
+    }
+
     console.error('Erro no servidor HMS:', err);
-    const message = err instanceof Error ? err.message : 'Erro interno do servidor.';
+    const message =
+      isProdEnv ? 'Erro interno do servidor.' : err instanceof Error ? err.message : 'Erro interno do servidor.';
     res.status(500).json({ error: message });
   });
 
@@ -129,23 +189,18 @@ async function startServer() {
   }, 15 * 60 * 1000);
   backupInterval.unref();
 
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const hasDist = fs.existsSync(distDir);
-  const isProd = process.env.NODE_ENV === 'production' && hasDist;
-
-  if (process.env.NODE_ENV === 'production' && !hasDist) {
-    console.warn('[Aurelia HMS] AVISO: NODE_ENV=production mas a pasta dist/ não existe. Execute "npm run build" primeiro.');
-  }
-
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distDir));
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(express.static(distDir, { maxAge: '1h', index: false }));
     app.get('/{*splat}', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

@@ -754,5 +754,9 @@ export async function seedInitialHotelData(): Promise<void> {
       `INSERT INTO financial_transactions (type, category, description, amount, due_date, paid_date, status, payment_method, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       ['Despesa', 'Internet', 'Fatura Link Fibra Empresarial', 95000, plus2, null, 'Pendente', 'Transferência Bancária', 'Contabilidade'],
     );
+
+    await tx.run(
+      `SELECT setval('reservation_code_seq', GREATEST(1, COALESCE((SELECT MAX(id) FROM reservations), 0)), true)`,
+    );
   });
 }

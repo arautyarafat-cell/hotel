@@ -35,6 +35,7 @@ interface EmployeesModuleProps {
   canCreate: boolean;
   canEdit: boolean;
   canFinance: boolean;
+  canUsers?: boolean;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -186,8 +187,10 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
   canCreate,
   canEdit,
   canFinance,
+  canUsers = false,
   onNotify,
 }) => {
+  const canSensitiveHr = canFinance || canUsers;
   const [tab, setTab] = useState<'staff' | 'attendance' | 'leaves'>('staff');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
@@ -507,49 +510,53 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
         </div>
       ),
     },
-    {
-      key: 'docs',
-      header: 'Documentação',
-      render: (e) => (
-        <div className="text-xs">
-          <p className="font-mono text-slate-800 dark:text-slate-200">
-            {e.doc_type || 'BI'}: {e.doc_number || <span className="text-amber-600">Em falta</span>}
-          </p>
-          <p className="text-[11px] text-slate-400 font-mono">
-            NIF: {e.nif || '—'} · {(e.documents?.length || 0) > 0 ? `${e.documents?.length} anexo(s)` : 'Sem anexos'}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'bank',
-      header: 'Dados Bancários',
-      render: (e) => (
-        <div className="text-xs">
-          <p className="text-slate-800 dark:text-slate-200 font-medium">
-            {e.bank_name || <span className="text-amber-600">Não definido</span>}
-          </p>
-          <p className="text-[11px] text-slate-400 font-mono">{e.iban ? maskIbanTail(e.iban) : e.payment_preference || '—'}</p>
-        </div>
-      ),
-    },
-    {
-      key: 'salary',
-      header: 'Remuneração',
-      align: 'right',
-      render: (e) => (
-        <div className="text-right">
-          <span className="font-mono font-semibold text-slate-900 dark:text-white">
-            {formatCurrency(e.salary + Number(e.allowances || 0), settings)}
-          </span>
-          {Number(e.allowances || 0) > 0 && (
-            <p className="text-[10px] font-mono text-slate-400">
-              Base {formatCurrency(e.salary, settings)} + Subs.
-            </p>
-          )}
-        </div>
-      ),
-    },
+    ...(canSensitiveHr
+      ? [
+          {
+            key: 'docs',
+            header: 'Documentação',
+            render: (e: Employee) => (
+              <div className="text-xs">
+                <p className="font-mono text-slate-800 dark:text-slate-200">
+                  {e.doc_type || 'BI'}: {e.doc_number || <span className="text-amber-600">Em falta</span>}
+                </p>
+                <p className="text-[11px] text-slate-400 font-mono">
+                  NIF: {e.nif || '—'} · {(e.documents?.length || 0) > 0 ? `${e.documents?.length} anexo(s)` : 'Sem anexos'}
+                </p>
+              </div>
+            ),
+          } as Column<Employee>,
+          {
+            key: 'bank',
+            header: 'Dados Bancários',
+            render: (e: Employee) => (
+              <div className="text-xs">
+                <p className="text-slate-800 dark:text-slate-200 font-medium">
+                  {e.bank_name || <span className="text-amber-600">Não definido</span>}
+                </p>
+                <p className="text-[11px] text-slate-400 font-mono">{e.iban ? maskIbanTail(e.iban) : e.payment_preference || '—'}</p>
+              </div>
+            ),
+          } as Column<Employee>,
+          {
+            key: 'salary',
+            header: 'Remuneração',
+            align: 'right' as const,
+            render: (e: Employee) => (
+              <div className="text-right">
+                <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                  {formatCurrency(e.salary + Number(e.allowances || 0), settings)}
+                </span>
+                {Number(e.allowances || 0) > 0 && (
+                  <p className="text-[10px] font-mono text-slate-400">
+                    Base {formatCurrency(e.salary, settings)} + Subs.
+                  </p>
+                )}
+              </div>
+            ),
+          } as Column<Employee>,
+        ]
+      : []),
     {
       key: 'status',
       header: 'Estado',
@@ -582,7 +589,7 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
           >
             <Eye className="w-4 h-4" />
           </button>
-          {canEdit && (
+          {canEdit && canSensitiveHr && (
             <button
               type="button"
               onClick={() => openEdit(e)}
@@ -696,10 +703,12 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
                 <CalendarOff className="w-3.5 h-3.5" />
                 Férias
               </button>
-              <button type="button" onClick={openCreate} className="hms-btn-primary">
-                <Plus className="w-3.5 h-3.5" />
-                Novo Funcionário
-              </button>
+              {canSensitiveHr && (
+                <button type="button" onClick={openCreate} className="hms-btn-primary">
+                  <Plus className="w-3.5 h-3.5" />
+                  Novo Funcionário
+                </button>
+              )}
             </>
           )}
         </div>

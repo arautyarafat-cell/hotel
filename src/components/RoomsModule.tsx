@@ -1,5 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { BedDouble, Eye, History, LayoutGrid, List, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  BedDouble,
+  Calendar,
+  ChevronRight,
+  Eye,
+  History,
+  LayoutGrid,
+  List,
+  Lock,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Users,
+  Wifi,
+  Wrench,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT, sanitizeImageUrl } from '../lib/format';
 import type { HotelSettings, Reservation, Room, RoomCategory, RoomStatus } from '../types/hms';
@@ -15,14 +31,56 @@ interface RoomsModuleProps {
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
-const ROOM_STATUS_TONES: Record<RoomStatus, { dot: string; label: string }> = {
-  Disponível: { dot: 'bg-emerald-500', label: 'text-emerald-700 dark:text-emerald-400' },
-  Ocupado: { dot: 'bg-[#0A1628] dark:bg-white', label: 'text-slate-900 dark:text-white' },
-  Reservado: { dot: 'bg-[#B3883F]', label: 'text-[#96702D] dark:text-[#D1AC66]' },
-  'Em limpeza': { dot: 'bg-sky-500', label: 'text-sky-700 dark:text-sky-400' },
-  'Em manutenção': { dot: 'bg-red-500', label: 'text-red-600 dark:text-red-400' },
-  Bloqueado: { dot: 'bg-zinc-400', label: 'text-zinc-500 dark:text-zinc-400' },
+const ROOM_STATUS_TONES: Record<
+  RoomStatus,
+  { dot: string; label: string; pill: string; display: string }
+> = {
+  Disponível: {
+    dot: 'bg-emerald-500',
+    label: 'text-emerald-700 dark:text-emerald-400',
+    pill: 'bg-emerald-100/95 text-emerald-800',
+    display: 'Disponível',
+  },
+  Ocupado: {
+    dot: 'bg-[#D1AC66]',
+    label: 'text-slate-900 dark:text-white',
+    pill: 'bg-[#1E2430]/85 text-white',
+    display: 'Ocupado',
+  },
+  Reservado: {
+    dot: 'bg-[#B3883F]',
+    label: 'text-[#96702D] dark:text-[#D1AC66]',
+    pill: 'bg-amber-100/95 text-amber-800',
+    display: 'Reservado',
+  },
+  'Em limpeza': {
+    dot: 'bg-sky-500',
+    label: 'text-sky-700 dark:text-sky-400',
+    pill: 'bg-sky-100/95 text-sky-700',
+    display: 'Em Limpeza',
+  },
+  'Em manutenção': {
+    dot: 'bg-red-500',
+    label: 'text-red-600 dark:text-red-400',
+    pill: 'bg-rose-100/95 text-rose-700',
+    display: 'Em Manutenção',
+  },
+  Bloqueado: {
+    dot: 'bg-zinc-500',
+    label: 'text-zinc-500 dark:text-zinc-400',
+    pill: 'bg-zinc-200/95 text-zinc-700',
+    display: 'Bloqueado',
+  },
 };
+
+const FILTER_PILLS: Array<{ key: string; label: string }> = [
+  { key: 'Todos', label: 'Todos' },
+  { key: 'Disponível', label: 'Disponíveis' },
+  { key: 'Ocupado', label: 'Ocupados' },
+  { key: 'Em manutenção', label: 'Em Manutenção' },
+  { key: 'Reservado', label: 'Reservados' },
+  { key: 'Bloqueado', label: 'Bloqueados' },
+];
 
 const PHOTO_PRESETS = [
   { label: 'Standard', url: '/src/assets/images/room_standard_1797092823439.jpg' },
@@ -41,7 +99,7 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [statusFilter, setStatusFilter] = useState<string>('Todos');
-  const [floorFilter, setFloorFilter] = useState<string>('Todos');
+  const [sortBy, setSortBy] = useState<'default' | 'number' | 'price_asc' | 'price_desc' | 'floor'>('default');
   const [loading, setLoading] = useState(true);
 
   const [editModal, setEditModal] = useState(false);
@@ -180,12 +238,18 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
     }
   };
 
-  const floors = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => a - b);
-  const filteredRooms = rooms.filter((r) => {
-    if (statusFilter !== 'Todos' && r.status !== statusFilter) return false;
-    if (floorFilter !== 'Todos' && String(r.floor) !== floorFilter) return false;
-    return true;
-  });
+  const filteredRooms = rooms
+    .filter((r) => {
+      if (statusFilter !== 'Todos' && r.status !== statusFilter) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'number') return a.number.localeCompare(b.number, undefined, { numeric: true });
+      if (sortBy === 'price_asc') return a.price_per_night - b.price_per_night;
+      if (sortBy === 'price_desc') return b.price_per_night - a.price_per_night;
+      if (sortBy === 'floor') return a.floor - b.floor || a.number.localeCompare(b.number, undefined, { numeric: true });
+      return 0;
+    });
 
   const columns: Column<Room>[] = [
     {
@@ -264,25 +328,33 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-[11px] uppercase tracking-[0.16em] text-[#B3883F] dark:text-[#D1AC66] font-semibold">
-            Inventário &amp; Tipologias
-          </p>
-          <h2 className="font-display text-3xl font-semibold text-slate-900 dark:text-white leading-tight mt-0.5">
-            Quartos &amp; Suites
-          </h2>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#D6A643] to-[#B58322] text-white flex items-center justify-center shadow-sm shrink-0">
+            <BedDouble className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] uppercase tracking-[0.12em] text-[#B3883F] dark:text-[#D1AC66] font-semibold">
+              Inventário &amp; Tipologias
+            </p>
+            <h2 className="font-display text-2xl sm:text-[28px] font-bold text-[#0A1628] dark:text-white leading-tight">
+              Quartos &amp; Suites
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Gerencie os quartos do hotel de forma simples e eficiente.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 dark:bg-white/[0.06]">
+          <div className="inline-flex rounded-xl p-1 bg-white dark:bg-[#0C1424] border border-slate-200/80 dark:border-white/[0.08] shadow-2xs">
             <button
               type="button"
               onClick={() => setViewMode('grid')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                 viewMode === 'grid'
-                  ? 'bg-white dark:bg-[#0C1424] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
+                  ? 'bg-slate-100 dark:bg-white/[0.08] text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -291,10 +363,10 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
                 viewMode === 'table'
-                  ? 'bg-white dark:bg-[#0C1424] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
+                  ? 'bg-slate-100 dark:bg-white/[0.08] text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               <List className="w-3.5 h-3.5" />
@@ -303,7 +375,11 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
           </div>
 
           {canCreate && (
-            <button type="button" onClick={openCreate} className="hms-btn-primary">
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl bg-[#0A1628] text-white hover:bg-[#132542] dark:bg-[#D1AC66] dark:text-[#060B14] dark:hover:bg-[#dfc082] transition-colors whitespace-nowrap shrink-0 shadow-xs"
+            >
               <Plus className="w-3.5 h-3.5" />
               Novo Quarto
             </button>
@@ -311,53 +387,60 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
         </div>
       </div>
 
-      {/* Minimalist Underline Filter Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 dark:border-white/[0.07] pb-0.5">
-        <div className="flex flex-wrap items-center gap-5 -mb-px">
-          {(['Todos', 'Disponível', 'Ocupado', 'Reservado', 'Em limpeza', 'Em manutenção', 'Bloqueado'] as const).map(
-            (st) => {
-              const active = statusFilter === st;
-              const count = st === 'Todos' ? rooms.length : rooms.filter((r) => r.status === st).length;
-              return (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`pb-3 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+      {/* Pill Filter & Sort Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {FILTER_PILLS.map((pill) => {
+            const active = statusFilter === pill.key;
+            const count =
+              pill.key === 'Todos' ? rooms.length : rooms.filter((r) => r.status === pill.key).length;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setStatusFilter(pill.key)}
+                className={`relative rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#0A1628] dark:bg-[#D1AC66] text-white dark:text-[#060B14] font-semibold after:content-[""] after:absolute after:-bottom-2 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#B3883F]'
+                    : 'bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/[0.1] font-medium'
+                }`}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
                     active
-                      ? 'border-[#0A1628] dark:border-[#D1AC66] text-slate-900 dark:text-white font-semibold'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      ? 'bg-white text-[#0A1628] dark:bg-[#060B14]/20 dark:text-[#060B14]'
+                      : 'bg-white/85 dark:bg-white/[0.1] text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  {st} <span className="ml-1 font-mono text-[11px] opacity-60">{count}</span>
-                </button>
-              );
-            },
-          )}
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <select
-          value={floorFilter}
-          onChange={(e) => setFloorFilter(e.target.value)}
-          className="mb-2 px-3 py-1 text-xs rounded-lg border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 focus:outline-none"
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+          className="px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 shadow-2xs focus:outline-none focus:border-[#B3883F]"
         >
-          <option value="Todos">Todos os Pisos</option>
-          {floors.map((f) => (
-            <option key={f} value={String(f)}>
-              Piso {f}
-            </option>
-          ))}
+          <option value="default">Ordenar por: Padrão</option>
+          <option value="number">Ordenar por: Número</option>
+          <option value="price_asc">Ordenar por: Menor Tarifa</option>
+          <option value="price_desc">Ordenar por: Maior Tarifa</option>
+          <option value="floor">Ordenar por: Piso</option>
         </select>
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="h-64 hms-surface animate-pulse" />
+            <div key={i} className="h-72 rounded-2xl hms-surface animate-pulse" />
           ))}
         </div>
       ) : viewMode === 'grid' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filteredRooms.map((room) => {
             const st = ROOM_STATUS_TONES[room.status] || ROOM_STATUS_TONES.Disponível;
             const img = sanitizeImageUrl(room.photo_url);
@@ -365,70 +448,80 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
               <div
                 key={room.id}
                 onClick={() => openDetail(room)}
-                className="hms-surface overflow-hidden cursor-pointer hover:border-[#B3883F]/60 dark:hover:border-[#D1AC66]/50 transition-colors flex flex-col"
+                className="bg-white dark:bg-[#0C1424] rounded-2xl border border-slate-200/80 dark:border-white/[0.08] shadow-xs hover:shadow-md hover:border-slate-300/90 dark:hover:border-white/[0.16] transition-all overflow-hidden cursor-pointer flex flex-col"
               >
-                <div className="relative h-32 bg-slate-100 dark:bg-[#070D19] overflow-hidden">
-                  {img ? (
-                    <img
-                      src={img}
-                      alt={`Quarto ${room.number}`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-700">
-                      <BedDouble className="w-8 h-8" />
-                    </div>
-                  )}
+                <div className="p-2 pb-0">
+                  <div className="relative h-36 rounded-xl overflow-hidden bg-slate-100 dark:bg-[#070D19]">
+                    {img ? (
+                      <img
+                        src={img}
+                        alt={`Quarto ${room.number}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-700">
+                        <BedDouble className="w-8 h-8" />
+                      </div>
+                    )}
+                    <span
+                      className={`absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 shadow-xs backdrop-blur-[2px] ${st.pill}`}
+                    >
+                      {room.status === 'Em limpeza' ? (
+                        <Sparkles className="w-3 h-3" />
+                      ) : room.status === 'Reservado' ? (
+                        <Calendar className="w-3 h-3" />
+                      ) : room.status === 'Em manutenção' ? (
+                        <Wrench className="w-3 h-3" />
+                      ) : room.status === 'Bloqueado' ? (
+                        <Lock className="w-3 h-3" />
+                      ) : (
+                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                      )}
+                      {st.display}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div className="p-4 pt-3 flex-1 flex flex-col justify-between">
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                        Piso {room.floor} · {room.location_wing}
-                      </span>
-                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${st.label}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                        {room.status}
-                      </span>
-                    </div>
-
-                    <h3 className="mt-1 font-display text-2xl font-semibold text-slate-900 dark:text-white leading-tight">
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                      Piso {room.floor} • {room.location_wing}
+                    </p>
+                    <h3 className="mt-0.5 font-display text-[19px] font-bold text-[#0A1628] dark:text-white leading-tight">
                       Quarto {room.number}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{room.category_name}</p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between text-xs tabular-nums">
-                    <div>
-                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                        {formatCurrency(room.price_per_night, settings)}
+                  <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5 text-slate-400" />
+                        {room.capacity}
                       </span>
-                      <span className="text-slate-400"> / noite</span>
+                      <span className="inline-flex items-center gap-1">
+                        <BedDouble className="w-3.5 h-3.5 text-slate-400" />
+                        {room.beds}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Wifi className="w-3.5 h-3.5 text-slate-400" />
+                        Wi-Fi
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={() => openEdit(room)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-[#B3883F] dark:hover:text-[#D1AC66] hover:bg-slate-100 dark:hover:bg-white/[0.06]"
-                          title="Editar"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(room)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
-                          title="Eliminar"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDetail(room);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.05] transition-colors shrink-0"
+                    >
+                      <Calendar className="w-3 h-3 text-slate-400" />
+                      <span>Ver detalhes</span>
+                      <ChevronRight className="w-3 h-3 text-slate-400" />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -461,7 +554,7 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
             <button type="button" onClick={() => setEditModal(false)} className="hms-btn-secondary">
               Cancelar
             </button>
-            <button type="submit" form="room-form" disabled={saving} className="hms-btn-primary">
+            <button type="submit" form="room-form" disabled={saving || categories.length === 0} className="hms-btn-primary">
               {saving ? 'A guardar...' : 'Guardar Quarto'}
             </button>
           </>
@@ -640,6 +733,45 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
         title={detailRoom ? `Quarto ${detailRoom.number} · ${detailRoom.category_name}` : ''}
         subtitle={detailRoom ? `Piso ${detailRoom.floor} · ${detailRoom.location_wing} · Estado: ${detailRoom.status}` : ''}
         size="lg"
+        footer={
+          detailRoom ? (
+            <div className="w-full flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailRoom;
+                      setDetailRoom(null);
+                      openEdit(target);
+                    }}
+                    className="hms-btn-secondary"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    Editar Quarto
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailRoom;
+                      setDetailRoom(null);
+                      setDeleteTarget(target);
+                    }}
+                    className="hms-btn-secondary text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Eliminar
+                  </button>
+                )}
+              </div>
+              <button type="button" onClick={() => setDetailRoom(null)} className="hms-btn-primary">
+                Fechar
+              </button>
+            </div>
+          ) : undefined
+        }
       >
         {detailRoom && (
           <div className="space-y-6">

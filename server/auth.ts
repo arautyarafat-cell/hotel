@@ -3,15 +3,24 @@ import type { NextFunction, Request, Response } from 'express';
 import { db, verifyPassword } from './db.ts';
 import type { AuthUser, UserPermissions, UserRole } from '../src/types/hms.ts';
 
-function resolveSessionSecret(): string {
-  const envSecret = process.env.SESSION_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) {
+function isProductionMode(): boolean {
+  return process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+}
+
+export function resolveSessionSecret(
+  envSecret = process.env.SESSION_SECRET?.trim(),
+  prod = isProductionMode(),
+): string {
+  if (prod) {
+    if (!envSecret || envSecret.length < 32) {
+      throw new Error(
+        '[Aurelia HMS] ERRO FATAL: SESSION_SECRET é obrigatória em produção e deve ter pelo menos 32 caracteres.',
+      );
+    }
     return envSecret;
   }
-  if (process.env.NODE_ENV === 'production' || process.argv.includes('--prod')) {
-    console.warn(
-      '[Aurelia HMS] AVISO: SESSION_SECRET não definida (ou < 16 caracteres). As sessões serão invalidadas ao reiniciar; defina SESSION_SECRET no ambiente.',
-    );
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
   }
   return crypto.randomBytes(32).toString('hex');
 }
@@ -19,6 +28,14 @@ function resolveSessionSecret(): string {
 const TOKEN_SECRET = resolveSessionSecret();
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12h session
 export const SESSION_COOKIE_NAME = 'aurelia_session';
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -43,6 +60,14 @@ function isHttpsRequest(req: Request): boolean {
   if (req.secure) return true;
   const proto = req.headers['x-forwarded-proto'];
   return typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https';
+}
+
+export function extractRequestToken(req: Request): string {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  return parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
 }
 
 export function setSessionCookie(req: Request, res: Response, token: string): void {
@@ -78,15 +103,26 @@ export function asyncHandler(
 
 interface TokenPayload {
   uid: number;
+  tv: number;
   exp: number;
   nonce: string;
 }
 
-export function signAuthToken(userId: number): string {
+const revokedNonces = new Map<string, number>();
+const nonceCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [nonce, exp] of revokedNonces.entries()) {
+    if (exp <= now) revokedNonces.delete(nonce);
+  }
+}, 15 * 60 * 1000);
+nonceCleanupTimer.unref();
+
+export function signAuthToken(userId: number, tokenVersion = 1): string {
   const payload: TokenPayload = {
     uid: userId,
+    tv: tokenVersion,
     exp: Date.now() + TOKEN_TTL_MS,
-    nonce: crypto.randomBytes(8).toString('hex'),
+    nonce: crypto.randomBytes(12).toString('hex'),
   };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(body).digest('base64url');
@@ -105,17 +141,53 @@ export function verifyAuthToken(token: string): TokenPayload | null {
   }
   try {
     const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as TokenPayload;
-    if (!decoded || typeof decoded.uid !== 'number' || typeof decoded.exp !== 'number') {
+    if (
+      !decoded ||
+      typeof decoded.uid !== 'number' ||
+      typeof decoded.tv !== 'number' ||
+      typeof decoded.exp !== 'number' ||
+      typeof decoded.nonce !== 'string'
+    ) {
       return null;
     }
     if (decoded.exp < Date.now()) return null;
+    if (revokedNonces.has(decoded.nonce)) return null;
     return decoded;
   } catch {
     return null;
   }
 }
 
-export async function getDbUserById(userId: number): Promise<AuthUser | null> {
+export function revokeAuthToken(token: string): void {
+  if (!token) return;
+  const payload = verifyAuthToken(token);
+  if (payload) {
+    revokedNonces.set(payload.nonce, payload.exp);
+  }
+}
+
+interface CachedUserEntry {
+  user: AuthUser;
+  tokenVersion: number;
+  expiresAt: number;
+}
+
+const userCache = new Map<number, CachedUserEntry>();
+const USER_CACHE_TTL_MS = 30 * 1000;
+
+export function invalidateUserCache(userId?: number): void {
+  if (userId !== undefined) {
+    userCache.delete(userId);
+  } else {
+    userCache.clear();
+  }
+}
+
+async function getDbUserEntryById(userId: number): Promise<CachedUserEntry | null> {
+  const cached = userCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
   const row = await db.get<{
     id: number;
     full_name: string;
@@ -123,14 +195,18 @@ export async function getDbUserById(userId: number): Promise<AuthUser | null> {
     role: UserRole;
     permissions_json: string;
     is_active: number;
+    token_version: number;
     avatar_url: string | null;
     last_login: string | null;
   }>(
-    `SELECT id, full_name, email, role, permissions_json, is_active, avatar_url, last_login FROM users WHERE id = $1`,
+    `SELECT id, full_name, email, role, permissions_json, is_active, COALESCE(token_version, 1) as token_version, avatar_url, last_login FROM users WHERE id = $1`,
     [userId],
   );
-  if (!row || row.is_active !== 1) return null;
-  return {
+  if (!row || row.is_active !== 1) {
+    userCache.delete(userId);
+    return null;
+  }
+  const user: AuthUser = {
     id: row.id,
     full_name: row.full_name,
     email: row.email,
@@ -140,16 +216,26 @@ export async function getDbUserById(userId: number): Promise<AuthUser | null> {
     avatar_url: row.avatar_url,
     last_login: row.last_login,
   };
+  const entry: CachedUserEntry = {
+    user,
+    tokenVersion: Number(row.token_version || 1),
+    expiresAt: Date.now() + USER_CACHE_TTL_MS,
+  };
+  userCache.set(userId, entry);
+  return entry;
+}
+
+export async function getDbUserById(userId: number): Promise<AuthUser | null> {
+  const entry = await getDbUserEntryById(userId);
+  return entry ? entry.user : null;
+}
+
+export function hasPermission(user: AuthUser, permission: keyof UserPermissions): boolean {
+  return user.role === 'Superadministrador' || Boolean(user.permissions[permission]);
 }
 
 export function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization;
-  let token = '';
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice('Bearer '.length).trim();
-  } else {
-    token = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
-  }
+  const token = extractRequestToken(req);
   if (!token) {
     res.status(401).json({ error: 'Sessão não autenticada. Por favor, inicie sessão.' });
     return;
@@ -159,13 +245,13 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
     res.status(401).json({ error: 'Sessão expirada ou inválida. Inicie sessão novamente.' });
     return;
   }
-  getDbUserById(payload.uid)
-    .then((user) => {
-      if (!user) {
-        res.status(401).json({ error: 'Utilizador inativo ou não encontrado.' });
+  getDbUserEntryById(payload.uid)
+    .then((entry) => {
+      if (!entry || entry.tokenVersion !== payload.tv) {
+        res.status(401).json({ error: 'Sessão expirada ou utilizador desativado. Inicie sessão novamente.' });
         return;
       }
-      req.authUser = user;
+      req.authUser = entry.user;
       next();
     })
     .catch(next);
@@ -178,7 +264,7 @@ export function requirePermission(permission: keyof UserPermissions) {
       res.status(401).json({ error: 'Sessão não autenticada.' });
       return;
     }
-    if (user.role === 'Superadministrador' || user.permissions[permission]) {
+    if (hasPermission(user, permission)) {
       next();
       return;
     }
@@ -188,7 +274,33 @@ export function requirePermission(permission: keyof UserPermissions) {
   };
 }
 
-export async function authenticateCredentials(email: string, password: string): Promise<AuthUser | null> {
+export function requireAnyPermission(...permissions: Array<keyof UserPermissions>) {
+  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'Sessão não autenticada.' });
+      return;
+    }
+    if (user.role === 'Superadministrador' || permissions.some((p) => Boolean(user.permissions[p]))) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: `Acesso negado: o seu perfil (${user.role}) não tem permissão para esta operação.`,
+    });
+  };
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export async function authenticateCredentials(
+  email: string,
+  password: string,
+): Promise<{ user: AuthUser; tokenVersion: number } | null> {
   const normalizedEmail = email.trim().toLowerCase();
   const row = await db.get<{
     id: number;
@@ -198,25 +310,26 @@ export async function authenticateCredentials(email: string, password: string): 
     role: UserRole;
     permissions_json: string;
     is_active: number;
+    token_version: number;
     avatar_url: string | null;
     last_login: string | null;
   }>(
-    `SELECT id, full_name, email, password_hash, role, permissions_json, is_active, avatar_url, last_login FROM users WHERE lower(email) = $1`,
+    `SELECT id, full_name, email, password_hash, role, permissions_json, is_active, COALESCE(token_version, 1) as token_version, avatar_url, last_login FROM users WHERE lower(email) = $1`,
     [normalizedEmail],
   );
   if (!row || row.is_active !== 1) return null;
   const adminEnvPasscode = process.env.ADMIN_PASSCODE?.trim();
   const isEnvOverride =
-    adminEnvPasscode &&
+    Boolean(adminEnvPasscode && adminEnvPasscode.length >= 12) &&
     (row.role === 'Superadministrador' || row.role === 'Administrador') &&
-    password === adminEnvPasscode;
+    constantTimeStringEqual(password, adminEnvPasscode!);
 
   if (!isEnvOverride && !verifyPassword(password, row.password_hash)) {
     return null;
   }
   const nowIso = new Date().toISOString();
   await db.run(`UPDATE users SET last_login = $1 WHERE id = $2`, [nowIso, row.id]);
-  return {
+  const user: AuthUser = {
     id: row.id,
     full_name: row.full_name,
     email: row.email,
@@ -226,4 +339,5 @@ export async function authenticateCredentials(email: string, password: string): 
     avatar_url: row.avatar_url,
     last_login: nowIso,
   };
+  return { user, tokenVersion: Number(row.token_version || 1) };
 }

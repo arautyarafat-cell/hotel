@@ -163,7 +163,15 @@ export function exportReportExcel(filename: string, rows: Array<Record<string, u
   XLSX.writeFile(wb, `${filename.replace(/\s+/g, '_')}.xlsx`);
 }
 
-export function exportPedrasNegrasPDF(card: Omit<GuestRegistrationCard, 'id'>): void {
+export function exportGuestRegistrationCardPDF(
+  card: Omit<GuestRegistrationCard, 'id'>,
+  settings?: HotelSettings | null,
+): void {
+  const hotelName = settings?.hotel_name?.trim() || 'Aurelia HMS';
+  const hotelNif = settings?.nif?.trim() || '—';
+  const hotelPhone = settings?.phone?.trim() || '—';
+  const hotelEmail = settings?.email?.trim() || '—';
+  const hotelAddress = settings?.address?.trim() || '—';
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const m = 11;
   const w = 210 - m * 2; // 188mm
@@ -223,7 +231,7 @@ export function exportPedrasNegrasPDF(card: Omit<GuestRegistrationCard, 'id'>): 
   doc.setTextColor(...textDark);
   doc.text('HOTEL', 105, 17, { align: 'center' });
   doc.setFontSize(14);
-  doc.text('PEDRAS NEGRAS', 105, 22.5, { align: 'center' });
+  doc.text(hotelName.toUpperCase(), 105, 22.5, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
   doc.setTextColor(...mutedGray);
@@ -241,11 +249,11 @@ export function exportPedrasNegrasPDF(card: Omit<GuestRegistrationCard, 'id'>): 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(...textDark);
-  doc.text('Hotel Pedras Negras', m + 2.5, y + 5);
+  doc.text(hotelName, m + 2.5, y + 5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.3);
-  doc.text('NIF:5002681838 | Tel: (+244 972 159 880)', m + 2.5, y + 9.5);
-  doc.text('Endereço: Bairro Cula Muxito, Cidade - Malanje - Angola', m + 2.5, y + 13.5);
+  doc.text(`NIF: ${hotelNif} | Tel: ${hotelPhone}`, m + 2.5, y + 9.5);
+  doc.text(`Endereço: ${hotelAddress}`.slice(0, 68), m + 2.5, y + 13.5);
 
   const rCenter = m + leftW + (w - leftW) / 2;
   doc.setFont('helvetica', 'bold');
@@ -512,7 +520,7 @@ export function exportPedrasNegrasPDF(card: Omit<GuestRegistrationCard, 'id'>): 
   const dStr = card.signed_day || '____';
   const mStr = card.signed_month || '________________';
   const yStr = card.signed_year || '____';
-  doc.text(`Hotel Pedras Negras em Malanje, aos  ${dStr}  /  ${mStr}  /  ${yStr} .`, 105, y, { align: 'center' });
+  doc.text(`${hotelName}, aos  ${dStr}  /  ${mStr}  /  ${yStr} .`, 105, y, { align: 'center' });
 
   // Two-tone angled footer banner at bottom of A4
   const fy = 281;
@@ -526,19 +534,18 @@ export function exportPedrasNegrasPDF(card: Omit<GuestRegistrationCard, 'id'>): 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(31, 35, 40);
-  doc.text('972159880/972159886', 10, fy + 6);
-  doc.text('maosnaobrasjdgj@gmail.com', 10, fy + 10.5);
-  doc.text('Malanje', 62, fy + 6);
-  doc.text('Estrada Nacional 230', 62, fy + 10.5);
+  doc.text(hotelPhone, 10, fy + 6);
+  doc.text(hotelEmail, 10, fy + 10.5);
+  doc.text(hotelAddress.slice(0, 34), 60, fy + 8.5);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
-  doc.text('Bairro: Cula Muxito', 120, fy + 9);
-  doc.line(156, fy + 4, 156, fy + 12);
+  doc.text(`NIF: ${hotelNif}`, 118, fy + 9);
+  doc.line(154, fy + 4, 154, fy + 12);
   doc.setFont('times', 'bold');
-  doc.setFontSize(8.8);
-  doc.text('HOTEL PEDRAS NEGRAS', 160, fy + 9);
+  doc.setFontSize(8.4);
+  doc.text(hotelName.toUpperCase().slice(0, 26), 158, fy + 9);
 
   const safeName = (card.reg_number || card.full_name || 'Ficha_Registo').replace(/[^\w-]+/g, '_');
   doc.save(`${safeName}.pdf`);

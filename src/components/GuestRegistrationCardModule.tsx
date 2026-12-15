@@ -17,21 +17,22 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { exportPedrasNegrasPDF } from '../lib/exports';
-import { diffDays, sanitizeDocumentUrl, todayLuandaISO } from '../lib/format';
+import { exportGuestRegistrationCardPDF } from '../lib/exports';
+import { diffDays, sanitizeDocumentUrl, sanitizeImageUrl, todayLuandaISO } from '../lib/format';
 import type {
   AttachedRegistrationDocument,
   Guest,
   GuestRegistrationCard,
+  HotelSettings,
   Reservation,
   Room,
 } from '../types/hms';
-import { PedrasNegrasLogo } from './PedrasNegrasLogo';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { SignaturePadModal } from './ui/SignaturePadModal';
 
 interface GuestRegistrationCardModuleProps {
   currentUserName: string;
+  settings?: HotelSettings | null;
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
@@ -168,6 +169,7 @@ const FormCheckbox: React.FC<FormCheckboxProps> = ({ checked, label, onClick }) 
 
 export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModuleProps> = ({
   currentUserName,
+  settings,
   canCreate,
   canEdit,
   canDelete,
@@ -175,6 +177,12 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
   initialReservationId,
   onNotify,
 }) => {
+  const hotelName = settings?.hotel_name?.trim() || 'Aurelia HMS';
+  const hotelNif = settings?.nif?.trim() || '—';
+  const hotelPhone = settings?.phone?.trim() || '—';
+  const hotelEmail = settings?.email?.trim() || '—';
+  const hotelAddress = settings?.address?.trim() || '—';
+  const hotelLogo = sanitizeImageUrl(settings?.logo_url);
   const [cards, setCards] = useState<GuestRegistrationCard[]>([]);
   const [guests, setGuests] = useState<Guest[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
@@ -527,7 +535,7 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
 
             <button
               type="button"
-              onClick={() => exportPedrasNegrasPDF(form)}
+              onClick={() => exportGuestRegistrationCardPDF(form, settings)}
               className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.05] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
@@ -639,18 +647,39 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
           <div className="px-5 sm:px-8 pt-6 pb-4 print:px-[11mm] print:pt-[6mm] print:pb-[3mm] flex-1 flex flex-col">
             {/* 1. Centered Top Logo */}
             <div className="mb-1.5 flex justify-center">
-              <PedrasNegrasLogo />
+              {hotelLogo ? (
+                <img
+                  src={hotelLogo}
+                  alt={hotelName}
+                  className="max-h-[76px] w-auto object-contain rounded"
+                />
+              ) : (
+                <div className="flex flex-col items-center text-center py-1">
+                  <div className="flex items-center gap-2 text-[9px] font-semibold tracking-[0.25em] uppercase text-[#4b4f56]">
+                    <span className="w-8 h-px bg-[#4b4f56]" />
+                    <span>HOTEL</span>
+                    <span className="w-8 h-px bg-[#4b4f56]" />
+                  </div>
+                  <p
+                    className="text-lg font-bold tracking-wider uppercase text-[#1f2328] mt-0.5"
+                    style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
+                  >
+                    {hotelName}
+                  </p>
+                  <span className="text-[9px] tracking-[0.3em] text-[#7a7e85]">★ ★ ★</span>
+                </div>
+              )}
             </div>
 
             {/* 2. Two-Column Header Box */}
             <div className="border border-[#3f4349] grid grid-cols-[53%_47%] mb-3 print:mb-[7px]">
               <div className="px-4 py-2.5 print:px-2.5 print:py-1.5 flex flex-col justify-center">
-                <p className="text-sm print:text-[11.5px] font-bold text-[#1f2328] leading-snug">Hotel Pedras Negras</p>
+                <p className="text-sm print:text-[11.5px] font-bold text-[#1f2328] leading-snug">{hotelName}</p>
                 <p className="text-xs print:text-[8.6px] text-[#2d3136] leading-snug mt-0.5">
-                  NIF:5002681838 | Tel: (+244 972 159 880)
+                  NIF: {hotelNif} | Tel: {hotelPhone}
                 </p>
                 <p className="text-xs print:text-[8.6px] text-[#2d3136] leading-snug">
-                  Endereço: Bairro Cula Muxito, Cidade - Malanje - Angola
+                  Endereço: {hotelAddress}
                 </p>
               </div>
 
@@ -916,11 +945,11 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
                   className="pointer-events-none select-none absolute inset-0 flex flex-col items-center justify-center opacity-[0.055] text-[#1f2328]"
                   style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
                 >
-                  <span className="text-[28px] font-bold tracking-[0.22em] uppercase leading-none">
-                    PEDRAS NEGRAS
+                  <span className="text-[28px] font-bold tracking-[0.22em] uppercase leading-none text-center px-4">
+                    {hotelName}
                   </span>
                   <span className="text-[11px] tracking-[0.38em] uppercase mt-1">
-                    PURA HOSPITALIDADE
+                    REGISTO DE HÓSPEDE
                   </span>
                 </div>
 
@@ -1257,7 +1286,7 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
               className="mt-4 mb-2 print:mt-3 print:mb-1.5 flex items-center justify-center gap-1.5 print:gap-1 text-xs print:text-[9.5px] text-[#1f2328]"
               style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
             >
-              <span>Hotel Pedras Negras em Malanje, aos</span>
+              <span>{hotelName}, aos</span>
               <input
                 type="text"
                 value={form.signed_day}
@@ -1295,19 +1324,18 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
               <div className="space-y-0.5 text-[8.3px] font-medium">
                 <div className="flex items-center gap-1.5">
                   <Phone className="w-3 h-3 text-[#3f4349] shrink-0" />
-                  <span>972159880/972159886</span>
+                  <span>{hotelPhone}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Mail className="w-3 h-3 text-[#3f4349] shrink-0" />
-                  <span>maosnaobrasjdgj@gmail.com</span>
+                  <span>{hotelEmail}</span>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 text-[8.3px] font-medium">
                 <Home className="w-3.5 h-3.5 text-[#3f4349] shrink-0" />
                 <div className="leading-tight">
-                  <p>Malanje</p>
-                  <p>Estrada Nacional 230</p>
+                  <p className="line-clamp-2">{hotelAddress}</p>
                 </div>
               </div>
             </div>
@@ -1319,13 +1347,13 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
                 clipPath: 'polygon(8% 0, 100% 0, 100% 100%, 0 100%)',
               }}
             >
-              <span className="text-[9.5px] tracking-wide">Bairro: Cula Muxito</span>
+              <span className="text-[9.5px] tracking-wide">NIF: {hotelNif}</span>
               <span className="h-4 w-px bg-white/60" />
               <span
                 className="text-[10.5px] font-semibold tracking-wider uppercase"
                 style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
               >
-                HOTEL PEDRAS NEGRAS
+                {hotelName}
               </span>
             </div>
           </div>

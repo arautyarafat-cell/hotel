@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   BarChart3,
   BedDouble,
@@ -25,27 +25,36 @@ import {
   X,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
-import { BillingModule } from './components/BillingModule';
-import { DashboardModule } from './components/DashboardModule';
-import { EmployeesModule } from './components/EmployeesModule';
-import { FinanceModule } from './components/FinanceModule';
-import { GuestRegistrationCardModule } from './components/GuestRegistrationCardModule';
-import { GuestsModule } from './components/GuestsModule';
-import { HousekeepingMaintenanceModule } from './components/HousekeepingMaintenanceModule';
-import { NotificationsCenter } from './components/NotificationsCenter';
-import { ReceptionModule } from './components/ReceptionModule';
-import { ReportsModule } from './components/ReportsModule';
-import { ReservationsModule } from './components/ReservationsModule';
-import { RoomsModule } from './components/RoomsModule';
-import { SettingsModule } from './components/SettingsModule';
-import { StockModule } from './components/StockModule';
 import { Modal } from './components/ui/Modal';
 import { ToastContainer, type ToastMessage } from './components/ui/Toast';
-import { UsersModule } from './components/UsersModule';
-import { RestaurantModule } from './components/RestaurantModule';
 import { apiFetch, setAuthToken } from './lib/api';
 import { sanitizeImageUrl } from './lib/format';
 import type { AuthUser, HotelSettings, NotificationItem } from './types/hms';
+
+const BillingModule = lazy(() => import('./components/BillingModule').then((m) => ({ default: m.BillingModule })));
+const DashboardModule = lazy(() => import('./components/DashboardModule').then((m) => ({ default: m.DashboardModule })));
+const EmployeesModule = lazy(() => import('./components/EmployeesModule').then((m) => ({ default: m.EmployeesModule })));
+const FinanceModule = lazy(() => import('./components/FinanceModule').then((m) => ({ default: m.FinanceModule })));
+const GuestRegistrationCardModule = lazy(() =>
+  import('./components/GuestRegistrationCardModule').then((m) => ({ default: m.GuestRegistrationCardModule })),
+);
+const GuestsModule = lazy(() => import('./components/GuestsModule').then((m) => ({ default: m.GuestsModule })));
+const HousekeepingMaintenanceModule = lazy(() =>
+  import('./components/HousekeepingMaintenanceModule').then((m) => ({ default: m.HousekeepingMaintenanceModule })),
+);
+const NotificationsCenter = lazy(() =>
+  import('./components/NotificationsCenter').then((m) => ({ default: m.NotificationsCenter })),
+);
+const ReceptionModule = lazy(() => import('./components/ReceptionModule').then((m) => ({ default: m.ReceptionModule })));
+const ReportsModule = lazy(() => import('./components/ReportsModule').then((m) => ({ default: m.ReportsModule })));
+const ReservationsModule = lazy(() =>
+  import('./components/ReservationsModule').then((m) => ({ default: m.ReservationsModule })),
+);
+const RestaurantModule = lazy(() => import('./components/RestaurantModule').then((m) => ({ default: m.RestaurantModule })));
+const RoomsModule = lazy(() => import('./components/RoomsModule').then((m) => ({ default: m.RoomsModule })));
+const SettingsModule = lazy(() => import('./components/SettingsModule').then((m) => ({ default: m.SettingsModule })));
+const StockModule = lazy(() => import('./components/StockModule').then((m) => ({ default: m.StockModule })));
+const UsersModule = lazy(() => import('./components/UsersModule').then((m) => ({ default: m.UsersModule })));
 
 type ModuleId =
   | 'dashboard'
@@ -69,7 +78,7 @@ type ModuleId =
 export default function App() {
   const [bootLoading, setBootLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [hotelNameBoot, setHotelNameBoot] = useState('Hotel Atlântico Luanda');
+  const [hotelNameBoot, setHotelNameBoot] = useState('Aurelia HMS');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<HotelSettings | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -150,10 +159,13 @@ export default function App() {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/auth/change-password', {
+      const res = await apiFetch<{ message: string; token?: string }>('/api/auth/change-password', {
         method: 'POST',
         body: JSON.stringify(pwForm),
       });
+      if (res.token) {
+        setAuthToken(res.token);
+      }
       notify('success', 'Palavra-passe atualizada com sucesso.');
       setPwModal(false);
       setPwForm({ currentPassword: '', newPassword: '' });
@@ -190,6 +202,7 @@ export default function App() {
   const canReports = isSuper || user.permissions.reports;
   const canUsers = isSuper || user.permissions.users;
   const canSettings = isSuper || user.permissions.settings;
+  const canBilling = canCreate || canEdit || canFinance || canReports;
 
   const navGroups: Array<{
     group: string;
@@ -219,7 +232,7 @@ export default function App() {
       group: 'Serviços & Operação',
       items: [
         { id: 'restaurant', label: 'Restaurante & Bar', icon: UtensilsCrossed, visible: true },
-        { id: 'billing', label: 'Faturação', icon: CreditCard, visible: true },
+        { id: 'billing', label: 'Faturação', icon: CreditCard, visible: canBilling },
         { id: 'finance', label: 'Gestão Financeira', icon: Wallet, visible: canFinance },
         { id: 'stock', label: 'Stock & Economato', icon: Package, visible: true },
         { id: 'employees', label: 'Recursos Humanos', icon: UserCheck, visible: true },
@@ -453,86 +466,96 @@ export default function App() {
               : 'px-4 sm:px-8 py-6 lg:py-8 max-w-[1440px]'
           }`}
         >
-          {activeModule === 'dashboard' && <DashboardModule settings={settings} onNavigate={navigateTo} />}
-          {activeModule === 'rooms' && (
-            <RoomsModule
-              settings={settings}
-              canCreate={canCreate}
-              canEdit={canEdit}
-              canDelete={canDelete}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'reservations' && (
-            <ReservationsModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
-          )}
-          {activeModule === 'reception' && (
-            <ReceptionModule
-              settings={settings}
-              canEdit={canEdit}
-              onOpenRegistrationCard={openRegistrationCard}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'guests' && (
-            <GuestsModule
-              settings={settings}
-              canCreate={canCreate}
-              canEdit={canEdit}
-              canDelete={canDelete}
-              onOpenRegistrationCard={openRegistrationCard}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'registration' && (
-            <GuestRegistrationCardModule
-              currentUserName={user.full_name}
-              canCreate={canCreate}
-              canEdit={canEdit}
-              canDelete={canDelete}
-              initialGuestId={regPrefill.guestId}
-              initialReservationId={regPrefill.reservationId}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'finance' && canFinance && (
-            <FinanceModule settings={settings} canEdit={canEdit} canDelete={canDelete} onNotify={notify} />
-          )}
-          {activeModule === 'billing' && (
-            <BillingModule settings={settings} canCreate={canCreate} onNotify={notify} />
-          )}
-          {activeModule === 'restaurant' && (
-            <RestaurantModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
-          )}
-          {activeModule === 'stock' && (
-            <StockModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
-          )}
-          {activeModule === 'employees' && (
-            <EmployeesModule
-              settings={settings}
-              canCreate={canCreate}
-              canEdit={canEdit}
-              canFinance={canFinance}
-              onNotify={notify}
-            />
-          )}
-          {(activeModule === 'housekeeping' || activeModule === 'maintenance') && (
-            <HousekeepingMaintenanceModule
-              initialTab={activeModule}
-              settings={settings}
-              canCreate={canCreate}
-              canEdit={canEdit}
-              onNotify={notify}
-            />
-          )}
-          {activeModule === 'reports' && canReports && (
-            <ReportsModule settings={settings} onNotify={notify} />
-          )}
-          {activeModule === 'notifications' && <NotificationsCenter onNavigate={navigateTo} />}
-          {activeModule === 'users' && canUsers && <UsersModule onNotify={notify} />}
-          {activeModule === 'settings' && canSettings && (
-            <SettingsModule settings={settings} onUpdated={setSettings} onNotify={notify} />
-          )}
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs uppercase tracking-[0.2em] text-slate-400">
+                A carregar módulo...
+              </div>
+            }
+          >
+            {activeModule === 'dashboard' && <DashboardModule settings={settings} onNavigate={navigateTo} />}
+            {activeModule === 'rooms' && (
+              <RoomsModule
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                canDelete={canDelete}
+                onNotify={notify}
+              />
+            )}
+            {activeModule === 'reservations' && (
+              <ReservationsModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
+            )}
+            {activeModule === 'reception' && (
+              <ReceptionModule
+                settings={settings}
+                canEdit={canEdit}
+                onOpenRegistrationCard={openRegistrationCard}
+                onNotify={notify}
+              />
+            )}
+            {activeModule === 'guests' && (
+              <GuestsModule
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                canDelete={canDelete}
+                onOpenRegistrationCard={openRegistrationCard}
+                onNotify={notify}
+              />
+            )}
+            {activeModule === 'registration' && (
+              <GuestRegistrationCardModule
+                currentUserName={user.full_name}
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                canDelete={canDelete}
+                initialGuestId={regPrefill.guestId}
+                initialReservationId={regPrefill.reservationId}
+                onNotify={notify}
+              />
+            )}
+            {activeModule === 'finance' && canFinance && (
+              <FinanceModule settings={settings} canEdit={canEdit} canDelete={canDelete} onNotify={notify} />
+            )}
+            {activeModule === 'billing' && canBilling && (
+              <BillingModule settings={settings} canCreate={canCreate} onNotify={notify} />
+            )}
+            {activeModule === 'restaurant' && (
+              <RestaurantModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
+            )}
+            {activeModule === 'stock' && (
+              <StockModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
+            )}
+            {activeModule === 'employees' && (
+              <EmployeesModule
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                canFinance={canFinance}
+                canUsers={canUsers}
+                onNotify={notify}
+              />
+            )}
+            {(activeModule === 'housekeeping' || activeModule === 'maintenance') && (
+              <HousekeepingMaintenanceModule
+                initialTab={activeModule}
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                onNotify={notify}
+              />
+            )}
+            {activeModule === 'reports' && canReports && (
+              <ReportsModule settings={settings} onNotify={notify} />
+            )}
+            {activeModule === 'notifications' && <NotificationsCenter onNavigate={navigateTo} />}
+            {activeModule === 'users' && canUsers && <UsersModule onNotify={notify} />}
+            {activeModule === 'settings' && canSettings && (
+              <SettingsModule settings={settings} onUpdated={setSettings} onNotify={notify} />
+            )}
+          </Suspense>
         </main>
       </div>
 

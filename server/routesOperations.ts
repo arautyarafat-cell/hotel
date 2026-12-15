@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import type { Express } from 'express';
-import { asyncHandler, requireAuth, requirePermission, type AuthRequest } from './auth.ts';
+import {
+  asyncHandler,
+  hasPermission,
+  HttpError,
+  invalidateUserCache,
+  requireAnyPermission,
+  requireAuth,
+  requirePermission,
+  type AuthRequest,
+} from './auth.ts';
 import {
   BACKUP_TABLES,
   createBackupSnapshot,
@@ -13,6 +22,12 @@ import {
   withTransaction,
 } from './db.ts';
 import { nextFormattedDocNumber } from './routes.ts';
+import {
+  parseNonNegativeNumber,
+  parseNumberInRange,
+  parsePositiveIntId,
+  parsePositiveNumber,
+} from './validation.ts';
 import type { EmployeeDocument, EmployeeDocumentCategory, UserPermissions, UserRole } from '../src/types/hms.ts';
 
 function sanitizeUrl(url: string | undefined, fallback = ''): string {
@@ -123,10 +138,11 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('finance'),
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body;
-      if (!b.type || !b.category || !b.description?.trim() || !b.amount) {
+      if (!b.type || !b.category || !b.description?.trim() || b.amount === undefined || b.amount === null) {
         res.status(400).json({ error: 'Tipo, categoria, descrição e valor são obrigatórios.' });
         return;
       }
+      const amount = parsePositiveNumber(b.amount, 'Valor');
       const today = luandaToday();
       const status = b.status || 'Pago';
       const inserted = await db.get<{ id: number }>(
@@ -136,7 +152,7 @@ export function registerOperationsRoutes(app: Express): void {
           b.type,
           b.category,
           b.description.trim(),
-          Number(b.amount),
+          amount,
           b.due_date || today,
           status === 'Pago' ? b.paid_date || today : null,
           status,
@@ -150,7 +166,7 @@ export function registerOperationsRoutes(app: Express): void {
         `Registar ${b.type}`,
         'Financeiro',
         id,
-        `${b.category}: ${b.description} (${b.amount} AOA)`,
+        `${b.category}: ${b.description} (${amount} AOA)`,
       );
       res.status(201).json({ id });
     }),
@@ -161,16 +177,17 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('finance'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do movimento');
       const b = req.body;
       if (!b.description?.trim() || !b.type || !b.category) {
         res.status(400).json({ error: 'Tipo, categoria e descrição são obrigatórios.' });
         return;
       }
+      const amount = parsePositiveNumber(b.amount, 'Valor');
       const paidDate = b.status === 'Pago' ? b.paid_date || luandaToday() : null;
       const result = await db.run(
         `UPDATE financial_transactions SET type=$1, category=$2, description=$3, amount=$4, due_date=$5, paid_date=$6, status=$7, payment_method=$8 WHERE id=$9`,
-        [b.type, b.category, b.description.trim(), Number(b.amount || 0), b.due_date || luandaToday(), paidDate, b.status || 'Pendente', b.payment_method || 'Multicaixa', id],
+        [b.type, b.category, b.description.trim(), amount, b.due_date || luandaToday(), paidDate, b.status || 'Pendente', b.payment_method || 'Multicaixa', id],
       );
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Movimento financeiro não encontrado.' });
@@ -186,8 +203,12 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('delete'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
-      await db.run(`DELETE FROM financial_transactions WHERE id = $1`, [id]);
+      const id = parsePositiveIntId(req.params.id, 'ID do movimento');
+      const result = await db.run(`DELETE FROM financial_transactions WHERE id = $1`, [id]);
+      if (result.rowCount === 0) {
+        res.status(404).json({ error: 'Movimento financeiro não encontrado.' });
+        return;
+      }
       await logAudit(req.authUser!, 'Eliminar Movimento', 'Financeiro', id, `Movimento #${id} eliminado`);
       res.json({ ok: true });
     }),
@@ -197,6 +218,7 @@ export function registerOperationsRoutes(app: Express): void {
   app.get(
     '/api/billing/invoices',
     requireAuth,
+    requireAnyPermission('create', 'edit', 'finance', 'reports'),
     asyncHandler(async (_req, res) => {
       const rows = await db.all<Record<string, unknown>>(
         `SELECT i.*, g.full_name as guest_name, g.doc_number as guest_doc, r.code as reservation_code
@@ -214,6 +236,7 @@ export function registerOperationsRoutes(app: Express): void {
   app.get(
     '/api/billing/payments',
     requireAuth,
+    requireAnyPermission('create', 'edit', 'finance', 'reports'),
     asyncHandler(async (_req, res) => {
       const rows = await db.all(
         `SELECT p.*, i.doc_number as invoice_number, g.full_name as guest_name
@@ -232,21 +255,40 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('create'),
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body;
-      const items = (b.items || []) as Array<{ description: string; quantity: number; unit_price: number; total: number }>;
-      if (items.length === 0) {
+      const rawItems: Array<{ description?: string; quantity?: unknown; unit_price?: unknown }> = Array.isArray(b.items)
+        ? b.items
+        : [];
+      if (rawItems.length === 0) {
         res.status(400).json({ error: 'Adicione pelo menos um item ao documento.' });
         return;
       }
+      const items: Array<{ description: string; quantity: number; unit_price: number; total: number }> = rawItems.map(
+        (it) => {
+        const desc = String(it?.description || '').trim();
+        if (!desc) {
+          throw new HttpError(400, 'Todos os itens do documento devem ter descrição.');
+        }
+        const qty = parsePositiveNumber(it?.quantity ?? 1, 'Quantidade do item');
+        const unitPrice = parseNonNegativeNumber(it?.unit_price, 'Preço unitário do item', 0);
+        return {
+          description: desc,
+          quantity: qty,
+          unit_price: unitPrice,
+          total: qty * unitPrice,
+        };
+      });
       const docType = (b.doc_type || 'Fatura') as 'Fatura' | 'Recibo' | 'Nota de Pagamento';
-      const subtotal = items.reduce((s, it) => s + Number(it.quantity) * Number(it.unit_price), 0);
-      const discount = Number(b.discount_amount || 0);
-      const taxRate = Number(b.tax_rate ?? 14);
+      const subtotal = items.reduce((s, it) => s + it.total, 0);
+      const discount = parseNonNegativeNumber(b.discount_amount, 'Desconto', 0);
+      const taxRate = parseNumberInRange(b.tax_rate, 0, 100, 'Taxa IVA', 14);
       const taxable = Math.max(0, subtotal - discount);
       const taxAmount = Math.round(taxable * (taxRate / 100));
       const totalAmount = taxable + taxAmount;
-      const paidNow = Number(b.paid_amount || 0);
+      const paidNow = parseNonNegativeNumber(b.paid_amount, 'Valor pago', 0);
       const status = paidNow >= totalAmount ? 'Pago' : paidNow > 0 ? 'Parcial' : 'Pendente';
       const today = luandaToday();
+      const reservationId = b.reservation_id ? parsePositiveIntId(b.reservation_id, 'ID da reserva') : null;
+      const guestId = b.guest_id ? parsePositiveIntId(b.guest_id, 'ID do hóspede') : null;
 
       const { invoiceId, docNumber } = await withTransaction(async (tx) => {
         const docNum = await nextFormattedDocNumber(docType, tx);
@@ -256,8 +298,8 @@ export function registerOperationsRoutes(app: Express): void {
           [
             docNum,
             docType,
-            b.reservation_id ? Number(b.reservation_id) : null,
-            b.guest_id ? Number(b.guest_id) : null,
+            reservationId,
+            guestId,
             b.issue_date || today,
             b.due_date || today,
             subtotal,
@@ -267,7 +309,7 @@ export function registerOperationsRoutes(app: Express): void {
             totalAmount,
             Math.min(totalAmount, paidNow),
             status,
-            JSON.stringify(items.map((it) => ({ ...it, total: Number(it.quantity) * Number(it.unit_price) }))),
+            JSON.stringify(items),
             b.notes || '',
             req.authUser!.full_name,
           ],
@@ -279,8 +321,8 @@ export function registerOperationsRoutes(app: Express): void {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [
               createdId,
-              b.reservation_id ? Number(b.reservation_id) : null,
-              b.guest_id ? Number(b.guest_id) : null,
+              reservationId,
+              guestId,
               paidNow,
               b.payment_method || 'Multicaixa',
               docNum,
@@ -316,31 +358,27 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('create'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const invoiceId = Number(req.params.id);
+      const invoiceId = parsePositiveIntId(req.params.id, 'ID do documento');
       const { amount, method, reference, notes } = req.body;
-      const inv = await db.get<{
-        id: number;
-        doc_number: string;
-        reservation_id: number | null;
-        guest_id: number | null;
-        total_amount: number;
-        paid_amount: number;
-      }>(`SELECT * FROM invoices WHERE id = $1`, [invoiceId]);
-      if (!inv) {
-        res.status(404).json({ error: 'Documento não encontrado.' });
-        return;
-      }
-      const payAmt = Number(amount || 0);
-      if (payAmt <= 0) {
-        res.status(400).json({ error: 'O valor do pagamento deve ser superior a zero.' });
-        return;
-      }
-      const newPaid = Math.min(inv.total_amount, inv.paid_amount + payAmt);
-      const newStatus = newPaid >= inv.total_amount ? 'Pago' : 'Parcial';
+      const payAmt = parsePositiveNumber(amount, 'Valor do pagamento');
       const today = luandaToday();
 
-      await withTransaction(async (tx) => {
-        await tx.run(`UPDATE invoices SET paid_amount = $1, status = $2 WHERE id = $3`, [newPaid, newStatus, invoiceId]);
+      const { newStatus, newPaid, docNumber } = await withTransaction(async (tx) => {
+        const inv = await tx.get<{
+          id: number;
+          doc_number: string;
+          reservation_id: number | null;
+          guest_id: number | null;
+          total_amount: number;
+          paid_amount: number;
+        }>(`SELECT * FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId]);
+        if (!inv) {
+          throw new HttpError(404, 'Documento não encontrado.');
+        }
+        const updatedPaid = Math.min(inv.total_amount, inv.paid_amount + payAmt);
+        const updatedStatus = updatedPaid >= inv.total_amount ? 'Pago' : 'Parcial';
+
+        await tx.run(`UPDATE invoices SET paid_amount = $1, status = $2 WHERE id = $3`, [updatedPaid, updatedStatus, invoiceId]);
         await tx.run(
           `INSERT INTO payments (invoice_id, reservation_id, guest_id, amount, method, reference, payment_date, notes, created_by)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -369,9 +407,10 @@ export function registerOperationsRoutes(app: Express): void {
             req.authUser!.full_name,
           ],
         );
+        return { newStatus: updatedStatus, newPaid: updatedPaid, docNumber: inv.doc_number };
       });
 
-      await logAudit(req.authUser!, 'Registar Pagamento', 'Faturação', invoiceId, `${payAmt} AOA em ${inv.doc_number}`);
+      await logAudit(req.authUser!, 'Registar Pagamento', 'Faturação', invoiceId, `${payAmt} AOA em ${docNumber}`);
       res.json({ ok: true, status: newStatus, paid_amount: newPaid });
     }),
   );
@@ -381,17 +420,19 @@ export function registerOperationsRoutes(app: Express): void {
     '/api/pos/overview',
     requireAuth,
     asyncHandler(async (_req, res) => {
-      const products = await db.all<Record<string, unknown>>(`SELECT * FROM pos_products ORDER BY category ASC, name ASC`);
-      const tables = await db.all(`SELECT * FROM pos_tables ORDER BY number ASC`);
-      const orders = await db.all<Record<string, unknown>>(
-        `SELECT o.*, t.number as table_number, r.code as reservation_code, rm.number as room_number, g.full_name as guest_name
-         FROM pos_orders o
-         LEFT JOIN pos_tables t ON t.id = o.table_id
-         LEFT JOIN reservations r ON r.id = o.reservation_id
-         LEFT JOIN rooms rm ON rm.id = r.room_id
-         LEFT JOIN guests g ON g.id = COALESCE(o.guest_id, r.guest_id)
-         ORDER BY o.id DESC LIMIT 80`,
-      );
+      const [products, tables, orders] = await Promise.all([
+        db.all<Record<string, unknown>>(`SELECT * FROM pos_products ORDER BY category ASC, name ASC`),
+        db.all(`SELECT * FROM pos_tables ORDER BY number ASC`),
+        db.all<Record<string, unknown>>(
+          `SELECT o.*, t.number as table_number, r.code as reservation_code, rm.number as room_number, g.full_name as guest_name
+           FROM pos_orders o
+           LEFT JOIN pos_tables t ON t.id = o.table_id
+           LEFT JOIN reservations r ON r.id = o.reservation_id
+           LEFT JOIN rooms rm ON rm.id = r.room_id
+           LEFT JOIN guests g ON g.id = COALESCE(o.guest_id, r.guest_id)
+           ORDER BY o.id DESC LIMIT 80`,
+        ),
+      ]);
       const orderIds = orders.map((o) => Number(o.id));
       const allOrderItems =
         orderIds.length > 0
@@ -424,15 +465,18 @@ export function registerOperationsRoutes(app: Express): void {
         res.status(400).json({ error: 'Nome e categoria do produto são obrigatórios.' });
         return;
       }
+      const price = parseNonNegativeNumber(b.price, 'Preço', 0);
+      const cost = parseNonNegativeNumber(b.cost, 'Custo', 0);
+      const stockItemId = b.stock_item_id ? parsePositiveIntId(b.stock_item_id, 'ID do artigo de stock') : null;
       const inserted = await db.get<{ id: number }>(
         `INSERT INTO pos_products (name, category, price, cost, stock_item_id, is_available, description)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
         [
           b.name.trim(),
           b.category,
-          Number(b.price || 0),
-          Number(b.cost || 0),
-          b.stock_item_id ? Number(b.stock_item_id) : null,
+          price,
+          cost,
+          stockItemId,
           b.is_available !== false && b.is_available !== 0 ? 1 : 0,
           b.description || '',
         ],
@@ -448,20 +492,23 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
       const b = req.body;
       if (!b.name?.trim() || !b.category) {
         res.status(400).json({ error: 'Nome e categoria do produto são obrigatórios.' });
         return;
       }
+      const price = parseNonNegativeNumber(b.price, 'Preço', 0);
+      const cost = parseNonNegativeNumber(b.cost, 'Custo', 0);
+      const stockItemId = b.stock_item_id ? parsePositiveIntId(b.stock_item_id, 'ID do artigo de stock') : null;
       const result = await db.run(
         `UPDATE pos_products SET name=$1, category=$2, price=$3, cost=$4, stock_item_id=$5, is_available=$6, description=$7 WHERE id=$8`,
         [
           b.name.trim(),
           b.category,
-          Number(b.price || 0),
-          Number(b.cost || 0),
-          b.stock_item_id ? Number(b.stock_item_id) : null,
+          price,
+          cost,
+          stockItemId,
           b.is_available !== false && b.is_available !== 0 ? 1 : 0,
           b.description || '',
           id,
@@ -481,7 +528,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('delete'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do produto');
       const result = await db.run(`DELETE FROM pos_products WHERE id = $1`, [id]);
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Produto não encontrado.' });
@@ -497,9 +544,13 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID da mesa');
       const { status } = req.body;
-      await db.run(`UPDATE pos_tables SET status = $1 WHERE id = $2`, [status, id]);
+      const result = await db.run(`UPDATE pos_tables SET status = $1 WHERE id = $2`, [status, id]);
+      if (result.rowCount === 0) {
+        res.status(404).json({ error: 'Mesa não encontrada.' });
+        return;
+      }
       res.json({ ok: true });
     }),
   );
@@ -543,8 +594,8 @@ export function registerOperationsRoutes(app: Express): void {
       const today = luandaToday();
 
       const { orderId, totalAmount, orderCode } = await withTransaction(async (tx) => {
-        const maxRow = await tx.get<{ next_id: number }>(`SELECT COALESCE(MAX(id), 0) + 1 as next_id FROM pos_orders`);
-        const nextNum = Number(maxRow?.next_id ?? 1);
+        const seqRow = await tx.get<{ next_id: number }>(`SELECT nextval('pos_order_code_seq') as next_id`);
+        const nextNum = Number(seqRow?.next_id ?? 1);
         const generatedCode = `PED-${today.slice(0, 4)}-${String(nextNum).padStart(4, '0')}`;
         let subtotal = 0;
         const resolvedItems: Array<{
@@ -714,27 +765,27 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const orderId = Number(req.params.id);
+      const orderId = parsePositiveIntId(req.params.id, 'ID do pedido');
       const { payment_method } = req.body;
-      const order = await db.get<{
-        id: number;
-        order_code: string;
-        table_id: number | null;
-        guest_id: number | null;
-        subtotal: number;
-        tax_amount: number;
-        total_amount: number;
-        payment_mode: string;
-        status: string;
-      }>(`SELECT * FROM pos_orders WHERE id = $1`, [orderId]);
-      if (!order || order.status === 'Fechado') {
-        res.status(400).json({ error: 'Pedido inválido ou já fechado.' });
-        return;
-      }
       const today = luandaToday();
       const nowIso = new Date().toISOString();
 
-      await withTransaction(async (tx) => {
+      const orderCode = await withTransaction(async (tx) => {
+        const order = await tx.get<{
+          id: number;
+          order_code: string;
+          table_id: number | null;
+          guest_id: number | null;
+          subtotal: number;
+          tax_amount: number;
+          total_amount: number;
+          payment_mode: string;
+          status: string;
+        }>(`SELECT * FROM pos_orders WHERE id = $1 FOR UPDATE`, [orderId]);
+        if (!order || order.status === 'Fechado') {
+          throw new HttpError(400, 'Pedido inválido ou já fechado.');
+        }
+
         await tx.run(`UPDATE pos_orders SET status = 'Fechado', payment_method = $1, closed_at = $2 WHERE id = $3`, [
           payment_method || 'Multicaixa',
           nowIso,
@@ -814,9 +865,10 @@ export function registerOperationsRoutes(app: Express): void {
             ],
           );
         }
+        return order.order_code;
       });
 
-      await logAudit(req.authUser!, 'Fechar Pedido POS', 'Restaurante & Bar', orderId, `Pedido ${order.order_code} fechado`);
+      await logAudit(req.authUser!, 'Fechar Pedido POS', 'Restaurante & Bar', orderId, `Pedido ${orderCode} fechado`);
       res.json({ ok: true });
     }),
   );
@@ -826,13 +878,15 @@ export function registerOperationsRoutes(app: Express): void {
     '/api/stock/overview',
     requireAuth,
     asyncHandler(async (_req, res) => {
-      const items = await db.all(
-        `SELECT s.*, sup.name as supplier_name FROM stock_items s LEFT JOIN suppliers sup ON sup.id = s.supplier_id ORDER BY s.name ASC`,
-      );
-      const suppliers = await db.all(`SELECT * FROM suppliers ORDER BY name ASC`);
-      const movements = await db.all(
-        `SELECT m.*, s.name as item_name FROM stock_movements m JOIN stock_items s ON s.id = m.item_id ORDER BY m.id DESC LIMIT 100`,
-      );
+      const [items, suppliers, movements] = await Promise.all([
+        db.all(
+          `SELECT s.*, sup.name as supplier_name FROM stock_items s LEFT JOIN suppliers sup ON sup.id = s.supplier_id ORDER BY s.name ASC`,
+        ),
+        db.all(`SELECT * FROM suppliers ORDER BY name ASC`),
+        db.all(
+          `SELECT m.*, s.name as item_name FROM stock_movements m JOIN stock_items s ON s.id = m.item_id ORDER BY m.id DESC LIMIT 100`,
+        ),
+      ]);
       res.json({ items, suppliers, movements });
     }),
   );
@@ -862,7 +916,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do fornecedor');
       const b = req.body;
       if (!b.name?.trim() || !b.phone?.trim()) {
         res.status(400).json({ error: 'Nome e telefone do fornecedor são obrigatórios.' });
@@ -886,7 +940,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('delete'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do fornecedor');
       const result = await db.run(`DELETE FROM suppliers WHERE id = $1`, [id]);
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Fornecedor não encontrado.' });
@@ -907,6 +961,10 @@ export function registerOperationsRoutes(app: Express): void {
         res.status(400).json({ error: 'Nome, SKU e categoria do artigo são obrigatórios.' });
         return;
       }
+      const qty = parseNonNegativeNumber(b.quantity, 'Quantidade', 0);
+      const minStock = parseNonNegativeNumber(b.min_stock, 'Stock mínimo', 5);
+      const unitCost = parseNonNegativeNumber(b.unit_cost, 'Custo unitário', 0);
+      const supplierId = b.supplier_id ? parsePositiveIntId(b.supplier_id, 'ID do fornecedor') : null;
       const inserted = await db.get<{ id: number }>(
         `INSERT INTO stock_items (name, sku, category, unit, quantity, min_stock, unit_cost, expiry_date, supplier_id, location)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
@@ -915,11 +973,11 @@ export function registerOperationsRoutes(app: Express): void {
           b.sku.trim(),
           b.category,
           b.unit || 'un',
-          Number(b.quantity || 0),
-          Number(b.min_stock || 5),
-          Number(b.unit_cost || 0),
+          qty,
+          minStock,
+          unitCost,
           b.expiry_date || null,
-          b.supplier_id ? Number(b.supplier_id) : null,
+          supplierId,
           b.location || 'Armazém Central',
         ],
       );
@@ -934,12 +992,15 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do artigo');
       const b = req.body;
       if (!b.name?.trim() || !b.sku?.trim() || !b.category) {
         res.status(400).json({ error: 'Nome, SKU e categoria do artigo são obrigatórios.' });
         return;
       }
+      const minStock = parseNonNegativeNumber(b.min_stock, 'Stock mínimo', 5);
+      const unitCost = parseNonNegativeNumber(b.unit_cost, 'Custo unitário', 0);
+      const supplierId = b.supplier_id ? parsePositiveIntId(b.supplier_id, 'ID do fornecedor') : null;
       const result = await db.run(
         `UPDATE stock_items SET name=$1, sku=$2, category=$3, unit=$4, min_stock=$5, unit_cost=$6, expiry_date=$7, supplier_id=$8, location=$9, updated_at=$10 WHERE id=$11`,
         [
@@ -947,10 +1008,10 @@ export function registerOperationsRoutes(app: Express): void {
           b.sku.trim(),
           b.category,
           b.unit || 'un',
-          Number(b.min_stock || 5),
-          Number(b.unit_cost || 0),
+          minStock,
+          unitCost,
           b.expiry_date || null,
-          b.supplier_id ? Number(b.supplier_id) : null,
+          supplierId,
           b.location || 'Armazém Central',
           new Date().toISOString(),
           id,
@@ -970,7 +1031,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('delete'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do artigo');
       const result = await db.run(`DELETE FROM stock_items WHERE id = $1`, [id]);
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Artigo não encontrado.' });
@@ -987,28 +1048,34 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
       const { item_id, type, quantity, reason, unit_cost, supplier_id, register_expense } = req.body;
-      const qty = Number(quantity);
-      if (!item_id || !type || qty <= 0) {
+      if (!item_id || !type) {
         res.status(400).json({ error: 'Artigo, tipo e quantidade positiva são obrigatórios.' });
         return;
       }
-      const item = await db.get<{ id: number; name: string; quantity: number; unit_cost: number }>(
-        `SELECT * FROM stock_items WHERE id = $1`,
-        [Number(item_id)],
-      );
-      if (!item) {
-        res.status(404).json({ error: 'Artigo não encontrado.' });
-        return;
-      }
-
-      const delta = type === 'Entrada' ? qty : type === 'Saída' ? -qty : qty - item.quantity;
-      const newQty = Math.max(0, type === 'Ajuste' ? qty : item.quantity + delta);
+      const itemId = parsePositiveIntId(item_id, 'ID do artigo');
+      const qty = parsePositiveNumber(quantity, 'Quantidade');
+      const parsedUnitCost =
+        unit_cost !== undefined && unit_cost !== null && unit_cost !== ''
+          ? parseNonNegativeNumber(unit_cost, 'Custo unitário', 0)
+          : null;
+      const supplierId = supplier_id ? parsePositiveIntId(supplier_id, 'ID do fornecedor') : null;
       const nowIso = new Date().toISOString();
 
-      await withTransaction(async (tx) => {
+      const { itemName, newQty } = await withTransaction(async (tx) => {
+        const item = await tx.get<{ id: number; name: string; quantity: number; unit_cost: number }>(
+          `SELECT * FROM stock_items WHERE id = $1 FOR UPDATE`,
+          [itemId],
+        );
+        if (!item) {
+          throw new HttpError(404, 'Artigo não encontrado.');
+        }
+
+        const delta = type === 'Entrada' ? qty : type === 'Saída' ? -qty : qty - item.quantity;
+        const computedQty = Math.max(0, type === 'Ajuste' ? qty : item.quantity + delta);
+
         await tx.run(
           `UPDATE stock_items SET quantity = $1, unit_cost = COALESCE($2, unit_cost), updated_at = $3 WHERE id = $4`,
-          [newQty, unit_cost ? Number(unit_cost) : null, nowIso, item.id],
+          [computedQty, parsedUnitCost, nowIso, item.id],
         );
         await tx.run(
           `INSERT INTO stock_movements (item_id, type, quantity, reason, unit_cost, supplier_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -1017,13 +1084,13 @@ export function registerOperationsRoutes(app: Express): void {
             type,
             qty,
             reason || type,
-            Number(unit_cost ?? item.unit_cost),
-            supplier_id ? Number(supplier_id) : null,
+            parsedUnitCost ?? item.unit_cost,
+            supplierId,
             req.authUser!.full_name,
           ],
         );
         if (type === 'Entrada' && register_expense) {
-          const totalCost = qty * Number(unit_cost ?? item.unit_cost);
+          const totalCost = qty * (parsedUnitCost ?? item.unit_cost);
           if (totalCost > 0) {
             const today = luandaToday();
             await tx.run(
@@ -1033,9 +1100,10 @@ export function registerOperationsRoutes(app: Express): void {
             );
           }
         }
+        return { itemName: item.name, newQty: computedQty };
       });
 
-      await logAudit(req.authUser!, `Movimento Stock (${type})`, 'Stock', item.id, `${item.name}: ${qty}`);
+      await logAudit(req.authUser!, `Movimento Stock (${type})`, 'Stock', itemId, `${itemName}: ${qty}`);
       res.json({ ok: true, quantity: newQty });
     }),
   );
@@ -1044,20 +1112,52 @@ export function registerOperationsRoutes(app: Express): void {
   app.get(
     '/api/employees/overview',
     requireAuth,
-    asyncHandler(async (_req, res) => {
-      const rawEmployees = await db.all<Record<string, unknown>>(
-        `SELECT * FROM employees ORDER BY department ASC, full_name ASC`,
-      );
-      const employees = rawEmployees.map((emp) => ({
-        ...emp,
-        documents: normalizeEmployeeDocuments(parseJson<unknown[]>(emp.documents_json as string | undefined, [])),
-      }));
-      const attendance = await db.all(
-        `SELECT a.*, e.full_name as employee_name, e.department FROM employee_attendance a JOIN employees e ON e.id = a.employee_id ORDER BY a.date DESC, a.id DESC LIMIT 100`,
-      );
-      const leaves = await db.all(
-        `SELECT l.*, e.full_name as employee_name, e.department FROM employee_leaves l JOIN employees e ON e.id = l.employee_id ORDER BY l.id DESC`,
-      );
+    asyncHandler(async (req: AuthRequest, res) => {
+      const canViewSensitive = hasPermission(req.authUser!, 'finance') || hasPermission(req.authUser!, 'users');
+      const [rawEmployees, attendance, leaves] = await Promise.all([
+        db.all<Record<string, unknown>>(`SELECT * FROM employees ORDER BY department ASC, full_name ASC`),
+        db.all(
+          `SELECT a.*, e.full_name as employee_name, e.department FROM employee_attendance a JOIN employees e ON e.id = a.employee_id ORDER BY a.date DESC, a.id DESC LIMIT 100`,
+        ),
+        db.all(
+          `SELECT l.*, e.full_name as employee_name, e.department FROM employee_leaves l JOIN employees e ON e.id = l.employee_id ORDER BY l.id DESC`,
+        ),
+      ]);
+      const employees = rawEmployees.map((emp) => {
+        if (canViewSensitive) {
+          return {
+            ...emp,
+            documents: normalizeEmployeeDocuments(parseJson<unknown[]>(emp.documents_json as string | undefined, [])),
+          };
+        }
+        return {
+          id: emp.id,
+          employee_code: emp.employee_code,
+          full_name: emp.full_name,
+          photo_url: emp.photo_url,
+          role_title: emp.role_title,
+          department: emp.department,
+          phone: emp.phone,
+          email: emp.email,
+          shift: emp.shift,
+          schedule_days: emp.schedule_days,
+          hire_date: emp.hire_date,
+          status: emp.status,
+          salary: 0,
+          allowances: 0,
+          doc_type: '',
+          doc_number: '',
+          nif: '',
+          inss_number: '',
+          iban: '',
+          bank_name: '',
+          bank_account_holder: '',
+          bank_account_number: '',
+          payment_preference: '',
+          criminal_record_status: '',
+          documents: [],
+        };
+      });
       res.json({ employees, attendance, leaves });
     }),
   );
@@ -1065,7 +1165,7 @@ export function registerOperationsRoutes(app: Express): void {
   app.post(
     '/api/employees',
     requireAuth,
-    requirePermission('create'),
+    requireAnyPermission('users', 'finance'),
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body as Record<string, unknown>;
       const fullName = typeof b.full_name === 'string' ? b.full_name.trim() : '';
@@ -1161,9 +1261,9 @@ export function registerOperationsRoutes(app: Express): void {
   app.put(
     '/api/employees/:id',
     requireAuth,
-    requirePermission('edit'),
+    requireAnyPermission('users', 'finance'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do funcionário');
       const existing = await db.get<{ id: number; employee_code: string }>(
         `SELECT id, employee_code FROM employees WHERE id = $1`,
         [id],
@@ -1264,11 +1364,12 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('create'),
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body;
+      const employeeId = parsePositiveIntId(b.employee_id, 'ID do funcionário');
       const inserted = await db.get<{ id: number }>(
         `INSERT INTO employee_attendance (employee_id, date, status, check_in_time, check_out_time, notes)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [
-          Number(b.employee_id),
+          employeeId,
           b.date || luandaToday(),
           b.status,
           b.check_in_time || '',
@@ -1288,15 +1389,16 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('create'),
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body;
+      const employeeId = parsePositiveIntId(b.employee_id, 'ID do funcionário');
       const inserted = await db.get<{ id: number }>(
         `INSERT INTO employee_leaves (employee_id, type, start_date, end_date, status, notes)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [Number(b.employee_id), b.type, b.start_date, b.end_date, b.status || 'Aprovada', b.notes || ''],
+        [employeeId, b.type, b.start_date, b.end_date, b.status || 'Aprovada', b.notes || ''],
       );
       if ((b.status || 'Aprovada') === 'Aprovada' && b.type === 'Férias') {
         const today = luandaToday();
         if (b.start_date <= today && b.end_date >= today) {
-          await db.run(`UPDATE employees SET status = 'Férias' WHERE id = $1`, [Number(b.employee_id)]);
+          await db.run(`UPDATE employees SET status = 'Férias' WHERE id = $1`, [employeeId]);
         }
       }
       const id = Number(inserted!.id);
@@ -1312,30 +1414,34 @@ export function registerOperationsRoutes(app: Express): void {
     asyncHandler(async (req: AuthRequest, res) => {
       const { month } = req.body as { month?: string };
       const ym = month || luandaToday().slice(0, 7);
-      const existingPayroll = await db.get<{ id: number }>(
-        `SELECT id FROM financial_transactions WHERE type = 'Despesa' AND category = 'Salários' AND description LIKE $1 LIMIT 1`,
-        [`Processamento Salarial (${ym})%`],
-      );
-      if (existingPayroll) {
-        res.status(409).json({ error: `A folha salarial do mês ${ym} já foi processada.` });
-        return;
-      }
-      const totalRow = await db.get<{ total: number; count: number }>(
-        `SELECT COALESCE(SUM(salary + COALESCE(allowances, 0)), 0) as total, COUNT(*) as count FROM employees WHERE status IN ('Ativo', 'Férias')`,
-      );
-      const total = totalRow?.total ?? 0;
-      const count = totalRow?.count ?? 0;
-      if (count === 0 || total <= 0) {
-        res.status(400).json({ error: 'Não existem colaboradores ativos com remuneração para processar.' });
-        return;
-      }
       const today = luandaToday();
-      const resTx = await db.get<{ id: number }>(
-        `INSERT INTO financial_transactions (type, category, description, amount, due_date, paid_date, status, payment_method, created_by)
-         VALUES ('Despesa', 'Salários', $1, $2, $3, $4, 'Pago', 'Transferência Bancária', $5) RETURNING id`,
-        [`Processamento Salarial (${ym}) — ${count} colaboradores`, total, today, today, req.authUser!.full_name],
-      );
-      await logAudit(req.authUser!, 'Processar Salários', 'Financeiro', Number(resTx!.id), `${total} AOA (${ym})`);
+
+      const { txId, total, count } = await withTransaction(async (tx) => {
+        await tx.run(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`payroll:${ym}`]);
+        const existingPayroll = await tx.get<{ id: number }>(
+          `SELECT id FROM financial_transactions WHERE type = 'Despesa' AND category = 'Salários' AND description LIKE $1 LIMIT 1`,
+          [`Processamento Salarial (${ym})%`],
+        );
+        if (existingPayroll) {
+          throw new HttpError(409, `A folha salarial do mês ${ym} já foi processada.`);
+        }
+        const totalRow = await tx.get<{ total: number; count: number }>(
+          `SELECT COALESCE(SUM(salary + COALESCE(allowances, 0)), 0) as total, COUNT(*) as count FROM employees WHERE status IN ('Ativo', 'Férias')`,
+        );
+        const totalAmt = totalRow?.total ?? 0;
+        const empCount = totalRow?.count ?? 0;
+        if (empCount === 0 || totalAmt <= 0) {
+          throw new HttpError(400, 'Não existem colaboradores ativos com remuneração para processar.');
+        }
+        const resTx = await tx.get<{ id: number }>(
+          `INSERT INTO financial_transactions (type, category, description, amount, due_date, paid_date, status, payment_method, created_by)
+           VALUES ('Despesa', 'Salários', $1, $2, $3, $4, 'Pago', 'Transferência Bancária', $5) RETURNING id`,
+          [`Processamento Salarial (${ym}) — ${empCount} colaboradores`, totalAmt, today, today, req.authUser!.full_name],
+        );
+        return { txId: Number(resTx!.id), total: totalAmt, count: empCount };
+      });
+
+      await logAudit(req.authUser!, 'Processar Salários', 'Financeiro', txId, `${total} AOA (${ym})`);
       res.status(201).json({ total, count });
     }),
   );
@@ -1391,7 +1497,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID da tarefa');
       const { status, assigned_employee_id, notes } = req.body;
       const task = await db.get<{ room_id: number }>(`SELECT room_id FROM housekeeping_tasks WHERE id = $1`, [id]);
       if (!task) {
@@ -1486,30 +1592,28 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do registo de manutenção');
       const { status, cost, notes, assigned_employee_id } = req.body;
-      const ticket = await db.get<{ id: number; room_id: number | null; title: string; status: string; cost: number }>(
-        `SELECT * FROM maintenance_tickets WHERE id = $1`,
-        [id],
-      );
-      if (!ticket) {
-        res.status(404).json({ error: 'Registo não encontrado.' });
-        return;
-      }
+      const parsedCost =
+        cost !== undefined && cost !== null && cost !== ''
+          ? parseNonNegativeNumber(cost, 'Custo da manutenção', 0)
+          : null;
+      const assignedEmpId = assigned_employee_id ? parsePositiveIntId(assigned_employee_id, 'ID do funcionário') : null;
       const resolvedAt = status === 'Resolvido' ? luandaToday() : null;
       const nowIso = new Date().toISOString();
 
-      await withTransaction(async (tx) => {
+      const ticketTitle = await withTransaction(async (tx) => {
+        const ticket = await tx.get<{ id: number; room_id: number | null; title: string; status: string; cost: number }>(
+          `SELECT * FROM maintenance_tickets WHERE id = $1 FOR UPDATE`,
+          [id],
+        );
+        if (!ticket) {
+          throw new HttpError(404, 'Registo não encontrado.');
+        }
+
         await tx.run(
           `UPDATE maintenance_tickets SET status = $1, cost = COALESCE($2, cost), notes = COALESCE($3, notes), assigned_employee_id = COALESCE($4, assigned_employee_id), resolved_at = COALESCE($5, resolved_at) WHERE id = $6`,
-          [
-            status,
-            cost !== undefined && cost !== null ? Number(cost) : null,
-            notes ?? null,
-            assigned_employee_id ? Number(assigned_employee_id) : null,
-            resolvedAt,
-            id,
-          ],
+          [status, parsedCost, notes ?? null, assignedEmpId, resolvedAt, id],
         );
 
         if (status === 'Resolvido' && ticket.status !== 'Resolvido') {
@@ -1519,7 +1623,7 @@ export function registerOperationsRoutes(app: Express): void {
               [nowIso, ticket.room_id],
             );
           }
-          const repairCost = cost !== undefined && cost !== null ? Number(cost) : Number(ticket.cost || 0);
+          const repairCost = parsedCost !== null ? parsedCost : Number(ticket.cost || 0);
           if (repairCost > 0) {
             const today = luandaToday();
             await tx.run(
@@ -1529,9 +1633,10 @@ export function registerOperationsRoutes(app: Express): void {
             );
           }
         }
+        return ticket.title;
       });
 
-      await logAudit(req.authUser!, 'Atualizar Manutenção', 'Manutenção', id, `${ticket.title} -> ${status}`);
+      await logAudit(req.authUser!, 'Atualizar Manutenção', 'Manutenção', id, `${ticketTitle} -> ${status}`);
       res.json({ ok: true });
     }),
   );
@@ -1751,7 +1856,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('users'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do utilizador');
       const { full_name, email, role, permissions, is_active, new_password } = req.body;
       if (!full_name?.trim() || !email?.trim() || !role) {
         res.status(400).json({ error: 'Nome, e-mail e perfil são obrigatórios.' });
@@ -1783,17 +1888,28 @@ export function registerOperationsRoutes(app: Express): void {
         }
       }
       const permJson = permissions ? JSON.stringify(permissions) : existing.permissions_json;
-      await db.run(`UPDATE users SET full_name=$1, email=$2, role=$3, permissions_json=$4, is_active=$5 WHERE id=$6`, [
-        full_name.trim(),
-        email.trim().toLowerCase(),
-        role,
-        permJson,
-        is_active ? 1 : 0,
-        id,
-      ]);
+      const shouldBumpTokenVersion =
+        !is_active ||
+        existing.role !== role ||
+        permJson !== existing.permissions_json ||
+        Boolean(new_password && String(new_password).length >= 6);
+
+      await db.run(
+        `UPDATE users SET full_name=$1, email=$2, role=$3, permissions_json=$4, is_active=$5, token_version = COALESCE(token_version, 1) + $6 WHERE id=$7`,
+        [
+          full_name.trim(),
+          email.trim().toLowerCase(),
+          role,
+          permJson,
+          is_active ? 1 : 0,
+          shouldBumpTokenVersion ? 1 : 0,
+          id,
+        ],
+      );
       if (new_password && String(new_password).length >= 6) {
         await db.run(`UPDATE users SET password_hash=$1 WHERE id=$2`, [hashPassword(String(new_password)), id]);
       }
+      invalidateUserCache(id);
       await logAudit(req.authUser!, 'Editar Utilizador', 'Utilizadores', id, `${full_name} (${role})`);
       res.json({ ok: true });
     }),
@@ -1804,7 +1920,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('users'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const targetId = Number(req.params.id);
+      const targetId = parsePositiveIntId(req.params.id, 'ID do utilizador');
       const userExists = await db.get<{ id: number }>(`SELECT id FROM users WHERE id = $1`, [targetId]);
       if (!userExists) {
         res.status(404).json({ error: 'Utilizador não encontrado.' });
@@ -1864,6 +1980,15 @@ export function registerOperationsRoutes(app: Express): void {
         res.status(404).json({ error: 'Configurações do hotel não encontradas.' });
         return;
       }
+      const taxRate = parseNumberInRange(b.tax_rate, 0, 100, 'Taxa IVA', Number(cur.tax_rate ?? 14));
+      const nextDocNumber = parsePositiveIntId(b.next_doc_number ?? cur.next_doc_number ?? 1, 'Próximo número de documento');
+      const autoBackupHours = parseNumberInRange(
+        b.auto_backup_hours,
+        1,
+        720,
+        'Intervalo de backup automático',
+        Number(cur.auto_backup_hours ?? 24),
+      );
       await db.run(
         `UPDATE hotel_settings SET
           hotel_name=$1, logo_url=$2, address=$3, phone=$4, email=$5, nif=$6, currency=$7, exchange_rates_json=$8,
@@ -1882,18 +2007,18 @@ export function registerOperationsRoutes(app: Express): void {
           b.exchange_rates ? JSON.stringify(b.exchange_rates) : cur.exchange_rates_json,
           b.language || cur.language || 'pt-AO',
           b.timezone || cur.timezone || 'Africa/Luanda',
-          Number(b.tax_rate ?? cur.tax_rate ?? 14),
+          taxRate,
           b.invoice_prefix || cur.invoice_prefix || 'FT',
           b.receipt_prefix || cur.receipt_prefix || 'RC',
           b.note_prefix || cur.note_prefix || 'NP',
-          Number(b.next_doc_number ?? cur.next_doc_number ?? 1),
+          nextDocNumber,
           b.invoice_template || cur.invoice_template || 'executive',
           b.checkin_time || cur.checkin_time || '14:00',
           b.checkout_time || cur.checkout_time || '12:00',
           b.cancellation_policy ?? cur.cancellation_policy ?? '',
           b.booking_rules ?? cur.booking_rules ?? '',
           b.payment_methods ? JSON.stringify(b.payment_methods) : cur.payment_methods_json,
-          Number(b.auto_backup_hours ?? cur.auto_backup_hours ?? 24),
+          autoBackupHours,
           new Date().toISOString(),
         ],
       );
@@ -1936,7 +2061,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('settings'),
     asyncHandler(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do backup');
       const row = await db.get<{ filename: string; data_json: string }>(
         `SELECT filename, data_json FROM backups WHERE id = $1`,
         [id],
@@ -1956,7 +2081,7 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('settings'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID do backup');
       const row = await db.get<{ filename: string; data_json: string }>(
         `SELECT filename, data_json FROM backups WHERE id = $1`,
         [id],
@@ -2005,6 +2130,7 @@ export function registerOperationsRoutes(app: Express): void {
         }
       });
 
+      invalidateUserCache();
       await logAudit(req.authUser!, 'Restaurar Backup', 'Segurança', id, `Base de dados restaurada de ${row.filename}`);
       res.json({ ok: true });
     }),

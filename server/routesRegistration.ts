@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Express } from 'express';
 import { asyncHandler, requireAuth, requirePermission, type AuthRequest } from './auth.ts';
 import { db, logAudit, luandaToday } from './db.ts';
+import { parsePositiveIntId } from './validation.ts';
 import type { AttachedRegistrationDocument } from '../src/types/hms.ts';
 
 function sanitizeSignatureData(raw: unknown): string {
@@ -70,7 +71,7 @@ export function registerRegistrationRoutes(app: Express): void {
     '/api/registration-cards/:id',
     requireAuth,
     asyncHandler(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID da ficha de registo');
       const row = await db.get<Record<string, unknown>>(`SELECT * FROM guest_registration_cards WHERE id = $1`, [id]);
       if (!row) {
         res.status(404).json({ error: 'Ficha de registo não encontrada.' });
@@ -87,13 +88,16 @@ export function registerRegistrationRoutes(app: Express): void {
     asyncHandler(async (req: AuthRequest, res) => {
       const b = req.body as Record<string, unknown>;
       const year = luandaToday().slice(0, 4);
-      const maxRow = await db.get<{ m: number }>(`SELECT COALESCE(MAX(id), 0) as m FROM guest_registration_cards`);
-      let regNumber = str(b.reg_number) || `REG-${year}-${String((maxRow?.m ?? 0) + 1).padStart(4, '0')}`;
+      const seqRow = await db.get<{ next_id: number }>(`SELECT nextval('reg_card_code_seq') as next_id`);
+      const nextNum = Number(seqRow?.next_id ?? 1);
+      let regNumber = str(b.reg_number) || `REG-${year}-${String(nextNum).padStart(4, '0')}`;
 
       const conflict = await db.get(`SELECT id FROM guest_registration_cards WHERE reg_number = $1`, [regNumber]);
       if (conflict) {
-        regNumber = `REG-${year}-${String((maxRow?.m ?? 0) + 1).padStart(4, '0')}-${crypto.randomInt(10, 99)}`;
+        regNumber = `REG-${year}-${String(nextNum).padStart(4, '0')}-${crypto.randomInt(10, 99)}`;
       }
+      const guestId = b.guest_id ? parsePositiveIntId(b.guest_id, 'ID do hóspede') : null;
+      const reservationId = b.reservation_id ? parsePositiveIntId(b.reservation_id, 'ID da reserva') : null;
 
       const docs = normalizeAttachedDocs(b.attached_documents);
       const idCopyVal =
@@ -136,8 +140,8 @@ export function registerRegistrationRoutes(app: Express): void {
         ) RETURNING *`,
         [
           regNumber,
-          b.guest_id ? Number(b.guest_id) : null,
-          b.reservation_id ? Number(b.reservation_id) : null,
+          guestId,
+          reservationId,
           str(b.full_name),
           str(b.birth_date),
           str(b.nationality),
@@ -199,7 +203,7 @@ export function registerRegistrationRoutes(app: Express): void {
     requireAuth,
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID da ficha de registo');
       const existing = await db.get<{ id: number; reg_number: string }>(
         `SELECT id, reg_number FROM guest_registration_cards WHERE id = $1`,
         [id],
@@ -210,6 +214,8 @@ export function registerRegistrationRoutes(app: Express): void {
       }
 
       const b = req.body as Record<string, unknown>;
+      const guestId = b.guest_id ? parsePositiveIntId(b.guest_id, 'ID do hóspede') : null;
+      const reservationId = b.reservation_id ? parsePositiveIntId(b.reservation_id, 'ID da reserva') : null;
       const docs = normalizeAttachedDocs(b.attached_documents);
       const idCopyVal =
         b.id_copy_attached === true || b.id_copy_attached === 1
@@ -238,8 +244,8 @@ export function registerRegistrationRoutes(app: Express): void {
          WHERE id=$43 RETURNING *`,
         [
           regNumber,
-          b.guest_id ? Number(b.guest_id) : null,
-          b.reservation_id ? Number(b.reservation_id) : null,
+          guestId,
+          reservationId,
           str(b.full_name),
           str(b.birth_date),
           str(b.nationality),
@@ -299,7 +305,7 @@ export function registerRegistrationRoutes(app: Express): void {
     requireAuth,
     requirePermission('delete'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntId(req.params.id, 'ID da ficha de registo');
       const result = await db.run(`DELETE FROM guest_registration_cards WHERE id = $1`, [id]);
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Ficha de registo não encontrada.' });

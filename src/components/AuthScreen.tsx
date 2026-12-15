@@ -345,7 +345,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           required
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="diretor@hotelatlanticoluanda.ao"
+                          placeholder="diretor@hotel.ao"
                           className={inputClass}
                         />
                       </div>
