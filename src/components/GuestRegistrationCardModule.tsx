@@ -36,8 +36,12 @@ interface GuestRegistrationCardModuleProps {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  initialCardId?: number | null;
+  initialStayId?: number | null;
   initialGuestId?: number | null;
   initialReservationId?: number | null;
+  onOpenGuest?: (guestId: number) => void;
+  onOpenReservation?: (reservationId: number) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -173,8 +177,12 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
   canCreate,
   canEdit,
   canDelete,
+  initialCardId,
+  initialStayId,
   initialGuestId,
   initialReservationId,
+  onOpenGuest,
+  onOpenReservation,
   onNotify,
 }) => {
   const hotelName = settings?.hotel_name?.trim() || 'Aurelia HMS';
@@ -277,6 +285,26 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
       const loaded = await loadData();
       if (!loaded) return;
 
+      if (initialCardId) {
+        const existingById = loaded.cards.find((c) => c.id === initialCardId);
+        if (existingById) {
+          setSelectedCardId(existingById.id);
+          const { id: _id, ...rest } = existingById;
+          setForm(rest);
+          return;
+        }
+      }
+
+      if (initialStayId) {
+        const existingByStay = loaded.cards.find((c) => c.stay_id === initialStayId);
+        if (existingByStay) {
+          setSelectedCardId(existingByStay.id);
+          const { id: _id, ...rest } = existingByStay;
+          setForm(rest);
+          return;
+        }
+      }
+
       if (initialReservationId) {
         const existing = loaded.cards.find((c) => c.reservation_id === initialReservationId);
         if (existing) {
@@ -309,7 +337,7 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
         }
       }
     })();
-  }, [initialGuestId, initialReservationId]);
+  }, [initialCardId, initialStayId, initialGuestId, initialReservationId]);
 
   const handleSelectSavedCard = (cardIdStr: string) => {
     if (!cardIdStr) {
@@ -512,8 +540,30 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
             />
           </div>
 
-          {/* Primary Save / Export / Delete Actions */}
+          {/* Primary Save / Export / Delete / Cross-Navigation Actions */}
           <div className="flex flex-wrap items-center gap-2">
+            {form.guest_id && onOpenGuest && (
+              <button
+                type="button"
+                onClick={() => onOpenGuest(form.guest_id!)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.05] transition-colors whitespace-nowrap cursor-pointer"
+                title="Consultar cadastro do hóspede"
+              >
+                <User className="w-3.5 h-3.5 text-[#B3883F]" />
+                Ver Hóspede
+              </button>
+            )}
+            {form.reservation_id && onOpenReservation && (
+              <button
+                type="button"
+                onClick={() => onOpenReservation(form.reservation_id!)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200/90 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.05] transition-colors whitespace-nowrap cursor-pointer"
+                title="Consultar reserva de origem"
+              >
+                <Calendar className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                Ver Reserva
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSave}

@@ -208,16 +208,6 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, UserPermissions> = {
     users: false,
     settings: false,
   },
-  'Responsável de restaurante': {
-    view: true,
-    create: true,
-    edit: true,
-    delete: false,
-    reports: true,
-    finance: false,
-    users: false,
-    settings: false,
-  },
   'Responsável de armazém': {
     view: true,
     create: true,
@@ -342,6 +332,9 @@ export const BACKUP_TABLES = [
   'rooms',
   'guests',
   'reservations',
+  'reservation_guests',
+  'stays',
+  'stay_guests',
   'room_charges',
   'invoices',
   'payments',
@@ -349,10 +342,6 @@ export const BACKUP_TABLES = [
   'suppliers',
   'stock_items',
   'stock_movements',
-  'pos_products',
-  'pos_tables',
-  'pos_orders',
-  'pos_order_items',
   'employees',
   'employee_attendance',
   'employee_leaves',
@@ -526,21 +515,55 @@ export async function seedInitialHotelData(): Promise<void> {
     }
 
     const reservationsData = [
-      ['RES-2026-0001', 1, 11, 'Presencial', twoDaysAgo, plus2, `${twoDaysAgo}T14:20:00`, null, 2, 0, '["Carla Neto"]', 'Check-in', 260000, 40000, 500000, 1000000, 'Suite Presidencial - Conferência Energia'],
-      ['RES-2026-0002', 2, 9, 'Online', yesterday, today, `${yesterday}T15:10:00`, null, 1, 0, '[]', 'Check-in', 135000, 0, 135000, 135000, 'Check-out previsto hoje às 12h'],
-      ['RES-2026-0003', 3, 5, 'Telefone', yesterday, plus3, `${yesterday}T16:00:00`, null, 2, 1, '["Ana Kiala"]', 'Check-in', 98000, 0, 196000, 392000, 'Família com berço adicional'],
-      ['RES-2026-0004', 4, 1, 'Presencial', twoDaysAgo, today, `${twoDaysAgo}T13:45:00`, null, 1, 0, '[]', 'Check-in', 65000, 0, 65000, 130000, 'Check-out previsto hoje'],
+      ['RES-2026-0001', 1, 11, 'Presencial', twoDaysAgo, plus2, `${twoDaysAgo}T14:20:00`, null, 2, 0, '["Carla Neto"]', 'Em hospedagem', 260000, 40000, 500000, 1000000, 'Suite Presidencial - Conferência Energia'],
+      ['RES-2026-0002', 2, 9, 'Online', yesterday, today, `${yesterday}T15:10:00`, null, 1, 0, '[]', 'Em hospedagem', 135000, 0, 135000, 135000, 'Check-out previsto hoje às 12h'],
+      ['RES-2026-0003', 3, 5, 'Telefone', yesterday, plus3, `${yesterday}T16:00:00`, null, 2, 1, '["Ana Kiala"]', 'Em hospedagem', 98000, 0, 196000, 392000, 'Família com berço adicional'],
+      ['RES-2026-0004', 4, 1, 'Presencial', twoDaysAgo, today, `${twoDaysAgo}T13:45:00`, null, 1, 0, '[]', 'Em hospedagem', 65000, 0, 65000, 130000, 'Check-out previsto hoje'],
       ['RES-2026-0005', 5, 4, 'Online', today, plus3, null, null, 1, 0, '[]', 'Confirmada', 65000, 0, 0, 195000, 'Chegada prevista hoje às 18h30'],
       ['RES-2026-0006', 1, 8, 'Telefone', tomorrow, plus5, null, null, 2, 0, '[]', 'Confirmada', 98000, 10000, 98000, 382000, 'Reserva corporativa comitiva'],
-      ['RES-2026-0007', 3, 3, 'Online', fiveDaysAgo, yesterday, `${fiveDaysAgo}T14:00:00`, `${yesterday}T11:30:00`, 1, 0, '[]', 'Check-out', 65000, 0, 260000, 260000, 'Estadia concluída sem ocorrências'],
+      ['RES-2026-0007', 3, 3, 'Online', fiveDaysAgo, yesterday, `${fiveDaysAgo}T14:00:00`, `${yesterday}T11:30:00`, 1, 0, '[]', 'Concluída', 65000, 0, 260000, 260000, 'Estadia concluída sem ocorrências'],
       ['RES-2026-0008', 4, 2, 'Online', plus2, plus5, null, null, 1, 0, '[]', 'Cancelada', 65000, 0, 0, 195000, 'Cancelada pelo hóspede com antecedência'],
     ];
 
     for (const resv of reservationsData) {
-      await tx.run(
-        `INSERT INTO reservations (code, guest_id, room_id, channel, check_in_date, check_out_date, actual_check_in, actual_check_out, adults, children, companions_json, status, nightly_rate, discount_amount, deposit_paid, total_room_amount, notes, confirmation_sent_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+      const ins = await tx.get<{ id: number }>(
+        `INSERT INTO reservations (code, guest_id, room_id, channel, check_in_date, check_out_date, actual_check_in, actual_check_out, adults, children, companions_json, status, nightly_rate, discount_amount, deposit_paid, total_room_amount, notes, confirmation_sent_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
         [...resv, resv[11] !== 'Cancelada' ? twoDaysAgo : null, 'Sistema'],
       );
+      const rId = Number(ins!.id);
+      await tx.run(
+        `INSERT INTO reservation_guests (reservation_id, guest_id, is_primary, role) VALUES ($1, $2, TRUE, 'Responsável Principal') ON CONFLICT DO NOTHING`,
+        [rId, resv[1]],
+      );
+      if (resv[11] === 'Em hospedagem' || resv[11] === 'Concluída') {
+        const seqRow = await tx.get<{ next_id: number }>(`SELECT nextval('stay_code_seq') as next_id`);
+        const stayCode = `EST-${today.slice(0, 4)}-${String(Number(seqRow?.next_id ?? 1)).padStart(4, '0')}`;
+        const stayIns = await tx.get<{ id: number }>(
+          `INSERT INTO stays (stay_code, reservation_id, primary_guest_id, room_id, status, check_in_at, expected_check_out_date, check_out_at, adults, children, nightly_rate, discount_amount, deposit_paid, total_room_amount, notes, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'Sistema') RETURNING id`,
+          [
+            stayCode,
+            rId,
+            resv[1],
+            resv[2],
+            resv[11] === 'Em hospedagem' ? 'Ativa' : 'Concluída',
+            resv[6] || `${resv[4]}T14:00:00Z`,
+            resv[5],
+            resv[7],
+            resv[8],
+            resv[9],
+            resv[12],
+            resv[13],
+            resv[14],
+            resv[15],
+            resv[16],
+          ],
+        );
+        await tx.run(
+          `INSERT INTO stay_guests (stay_id, guest_id, is_primary, role) VALUES ($1, $2, TRUE, 'Responsável Principal') ON CONFLICT DO NOTHING`,
+          [Number(stayIns!.id), resv[1]],
+        );
+      }
     }
 
     await tx.run(
@@ -585,39 +608,6 @@ export async function seedInitialHotelData(): Promise<void> {
       `INSERT INTO stock_movements (item_id, type, quantity, reason, unit_cost, supplier_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [1, 'Entrada', 140, 'Reposição semanal de bar', 350, 1, 'Armazém'],
     );
-
-    const posProducts = [
-      ['Mufete Tradicional de Luanda', 'Pratos Principais', 22000, 9500, null, 'Peixe grelhado, feijão de óleo de palma, mandioca e banana-pão.'],
-      ['Lagosta Grelhada da Ilha', 'Pratos Principais', 28500, 13000, null, 'Lagosta fresca grelhada com manteiga de alho e ervas.'],
-      ['Bife do Lombo à Atlântico', 'Pratos Principais', 24500, 11000, null, 'Bife maturado com molho de pimenta e batata gratinada.'],
-      ['Carpaccio de Polvo', 'Entradas', 11500, 4800, null, 'Polvo laminado com azeite virgem e limão.'],
-      ['Mousse de Maracujá & Chocolate', 'Sobremesas', 6500, 2200, null, 'Sobremesa fresca com maracujá nacional.'],
-      ['Água Mineral 500ml', 'Bebidas', 1500, 350, 1, 'Água natural ou com gás fresca.'],
-      ['Café Expresso Duplo', 'Cafetaria', 3000, 600, 2, 'Blend arábica torrado na hora.'],
-      ['Vinho Tinto Reserva (Garrafa)', 'Cocktails & Bar', 38000, 18500, 3, 'Seleção da garrafeira servido à temperatura ideal.'],
-      ['Gin Tónico Botânico', 'Cocktails & Bar', 9500, 3200, null, 'Gin premium com zimbro, cardamomo e água tónica.'],
-    ];
-
-    for (const p of posProducts) {
-      await tx.run(
-        `INSERT INTO pos_products (name, category, price, cost, stock_item_id, is_available, description) VALUES ($1, $2, $3, $4, $5, 1, $6)`,
-        p,
-      );
-    }
-
-    const posTables = [
-      ['M01', 'Salão Principal', 4, 'Ocupada'],
-      ['M02', 'Salão Principal', 4, 'Livre'],
-      ['M03', 'Salão Principal', 2, 'Livre'],
-      ['E01', 'Esplanada', 6, 'Reservada'],
-      ['E02', 'Esplanada', 4, 'Livre'],
-      ['B01', 'Bar Lounge', 4, 'Ocupada'],
-      ['VIP1', 'VIP', 8, 'Livre'],
-    ];
-
-    for (const pt of posTables) {
-      await tx.run(`INSERT INTO pos_tables (number, area, capacity, status) VALUES ($1, $2, $3, $4)`, pt);
-    }
 
     const employeesSeed = [
       ['EMP-001', 'António Manuel Sebastião', '1988-05-14', 'Masculino', 'Casado(a)', 'Angolana', 'BI', '005481920LA041', '2021-04-10', '2031-04-09', '005481920LA041', 'INSS-AO-884101', 'Chefe de Receção', 'Receção', '+244 923 111 201', 'antonio.sebastiao@hotelatlanticoluanda.ao', 'Rua da Missão, nº 44, Ingombota', 'Luanda', 'Maria Sebastião (Cônjuge)', '+244 923 550 112', 'Tempo Indeterminado', 420000, 45000, 'Manhã (06h-14h)', 'Seg - Sáb', '2022-03-01', 'Ativo', 'BAI', 'António Manuel Sebastião', '41209931001', 'AO06 0040 0000 4120 9931 0017 4', 'Transferência Bancária'],

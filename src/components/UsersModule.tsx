@@ -18,7 +18,6 @@ const ROLES: UserRole[] = [
   'Contabilista',
   'Funcionário',
   'Responsável de limpeza',
-  'Responsável de restaurante',
   'Responsável de armazém',
 ];
 
@@ -30,7 +29,6 @@ const ROLE_PRESETS: Record<UserRole, UserPermissions> = {
   Contabilista: { view: true, create: true, edit: true, delete: false, reports: true, finance: true, users: false, settings: false },
   Funcionário: { view: true, create: false, edit: false, delete: false, reports: false, finance: false, users: false, settings: false },
   'Responsável de limpeza': { view: true, create: true, edit: true, delete: false, reports: false, finance: false, users: false, settings: false },
-  'Responsável de restaurante': { view: true, create: true, edit: true, delete: false, reports: true, finance: false, users: false, settings: false },
   'Responsável de armazém': { view: true, create: true, edit: true, delete: false, reports: true, finance: false, users: false, settings: false },
 };
 

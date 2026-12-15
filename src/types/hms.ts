@@ -6,7 +6,6 @@ export type UserRole =
   | 'Contabilista'
   | 'Funcionário'
   | 'Responsável de limpeza'
-  | 'Responsável de restaurante'
   | 'Responsável de armazém';
 
 export interface UserPermissions {
@@ -69,6 +68,8 @@ export interface Room {
 
 export interface Guest {
   id: number;
+  guest_id?: number;
+  guest_uid?: string;
   full_name: string;
   photo_url?: string;
   gender?: string;
@@ -93,9 +94,21 @@ export interface Guest {
 export type ReservationStatus =
   | 'Pendente'
   | 'Confirmada'
-  | 'Check-in'
-  | 'Check-out'
-  | 'Cancelada';
+  | 'Cancelada'
+  | 'No-show'
+  | 'Em hospedagem'
+  | 'Concluída';
+
+export interface LinkedGuest {
+  id: number;
+  guest_uid?: string;
+  full_name: string;
+  doc_type: string;
+  doc_number: string;
+  phone: string;
+  is_primary: boolean;
+  role: string;
+}
 
 export type ReservationChannel = 'Presencial' | 'Telefone' | 'Online';
 
@@ -103,9 +116,12 @@ export interface Reservation {
   id: number;
   code: string;
   guest_id: number;
+  guest_uid?: string;
   guest_name?: string;
   guest_phone?: string;
+  guest_doc_type?: string;
   guest_doc?: string;
+  guest_nationality?: string;
   room_id: number;
   room_number?: string;
   category_name?: string;
@@ -117,6 +133,12 @@ export interface Reservation {
   adults: number;
   children: number;
   companions: string[];
+  linked_guests?: LinkedGuest[];
+  stay_id?: number | null;
+  stay_code?: string | null;
+  stay_status?: 'Ativa' | 'Concluída' | null;
+  reg_card_id?: number | null;
+  reg_number?: string | null;
   status: ReservationStatus;
   nightly_rate: number;
   discount_amount: number;
@@ -125,6 +147,40 @@ export interface Reservation {
   charges_total?: number;
   notes: string;
   confirmation_sent_at?: string | null;
+  created_by?: string;
+  created_at: string;
+}
+
+export interface Stay {
+  id: number;
+  stay_code: string;
+  reservation_id?: number | null;
+  reservation_code?: string | null;
+  primary_guest_id: number;
+  primary_guest_uid?: string;
+  primary_guest_name?: string;
+  primary_guest_doc_type?: string;
+  primary_guest_doc?: string;
+  primary_guest_phone?: string;
+  primary_guest_nationality?: string;
+  room_id: number;
+  room_number?: string;
+  category_name?: string;
+  status: 'Ativa' | 'Concluída';
+  check_in_at: string;
+  expected_check_out_date: string;
+  check_out_at?: string | null;
+  adults: number;
+  children: number;
+  nightly_rate: number;
+  discount_amount: number;
+  deposit_paid: number;
+  total_room_amount: number;
+  charges_total?: number;
+  reg_card_id?: number | null;
+  reg_number?: string | null;
+  stay_guests?: LinkedGuest[];
+  notes: string;
   created_by?: string;
   created_at: string;
 }
@@ -203,58 +259,6 @@ export interface FinancialTransaction {
   reference_id?: number;
   created_by?: string;
   created_at: string;
-}
-
-export interface PosProduct {
-  id: number;
-  name: string;
-  category: string;
-  price: number;
-  cost: number;
-  stock_item_id?: number | null;
-  is_available: boolean;
-  description: string;
-}
-
-export interface PosTable {
-  id: number;
-  number: string;
-  area: string;
-  capacity: number;
-  status: 'Livre' | 'Ocupada' | 'Reservada';
-}
-
-export interface PosOrderItem {
-  id: number;
-  order_id: number;
-  product_id: number;
-  product_name: string;
-  quantity: number;
-  unit_price: number;
-  total_price: number;
-}
-
-export interface PosOrder {
-  id: number;
-  order_code: string;
-  table_id?: number | null;
-  table_number?: string | null;
-  reservation_id?: number | null;
-  reservation_code?: string | null;
-  room_number?: string | null;
-  guest_id?: number | null;
-  guest_name?: string | null;
-  status: 'Aberto' | 'Em Preparação' | 'Servido' | 'Fechado' | 'Cancelado';
-  payment_mode: 'Imediato' | 'Conta do Quarto';
-  payment_method?: string | null;
-  subtotal: number;
-  tax_amount: number;
-  total_amount: number;
-  notes: string;
-  items: PosOrderItem[];
-  created_by?: string;
-  created_at: string;
-  closed_at?: string | null;
 }
 
 export interface Supplier {
@@ -535,7 +539,12 @@ export interface GuestRegistrationCard {
   id: number;
   reg_number: string;
   guest_id?: number | null;
+  guest_uid?: string | null;
+  linked_guest_name?: string | null;
   reservation_id?: number | null;
+  reservation_code?: string | null;
+  stay_id?: number | null;
+  stay_code?: string | null;
   full_name: string;
   birth_date: string;
   nationality: string;

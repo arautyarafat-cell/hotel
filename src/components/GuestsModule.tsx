@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ClipboardList, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT } from '../lib/format';
-import type { Guest, HotelSettings, Payment, Reservation } from '../types/hms';
+import type { Guest, GuestRegistrationCard, HotelSettings, Payment, Reservation, Stay } from '../types/hms';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Modal } from './ui/Modal';
 
@@ -26,7 +26,9 @@ interface GuestsModuleProps {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
-  onOpenRegistrationCard?: (opts: { guestId?: number; reservationId?: number }) => void;
+  initialGuestId?: number | null;
+  onOpenReservation?: (reservationId: number) => void;
+  onOpenRegistrationCard?: (opts: { cardId?: number; stayId?: number; guestId?: number; reservationId?: number }) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -35,6 +37,8 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
   canCreate,
   canEdit,
   canDelete,
+  initialGuestId,
+  onOpenReservation,
   onOpenRegistrationCard,
   onNotify,
 }) => {
@@ -66,6 +70,8 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
   const [detailData, setDetailData] = useState<{
     guest: Guest;
     reservations: Reservation[];
+    stays: Stay[];
+    registration_cards: GuestRegistrationCard[];
     payments: Payment[];
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Guest | null>(null);
@@ -75,14 +81,37 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
     try {
       const res = await apiFetch<{ guests: Guest[] }>('/api/guests');
       setGuests(res.guests);
+      return res.guests;
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar hóspedes.');
+      return [];
     }
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    (async () => {
+      const list = await load();
+      if (initialGuestId) {
+        const target = list.find((g) => g.id === initialGuestId);
+        if (target) {
+          await openDetails(target);
+        } else {
+          try {
+            const res = await apiFetch<{
+              guest: Guest;
+              reservations: Reservation[];
+              stays: Stay[];
+              registration_cards: GuestRegistrationCard[];
+              payments: Payment[];
+            }>(`/api/guests/${initialGuestId}/details`);
+            setDetailData(res);
+          } catch {
+            // Ignore missing guest
+          }
+        }
+      }
+    })();
+  }, [initialGuestId]);
 
   const openCreate = () => {
     setEditing(null);
@@ -132,14 +161,33 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
 
   const openDetails = async (g: Guest) => {
     try {
-      const res = await apiFetch<{ guest: Guest; reservations: Reservation[]; payments: Payment[] }>(
-        `/api/guests/${g.id}/details`,
-      );
+      const res = await apiFetch<{
+        guest: Guest;
+        reservations: Reservation[];
+        stays: Stay[];
+        registration_cards: GuestRegistrationCard[];
+        payments: Payment[];
+      }>(`/api/guests/${g.id}/details`);
       setDetailData(res);
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar ficha do hóspede.');
     }
   };
+
+  const duplicateDocMatch = !editing
+    ? guests.find(
+        (g) =>
+          form.doc_number.trim() &&
+          g.doc_number.trim().replace(/\s+/g, '').toUpperCase() ===
+            form.doc_number.trim().replace(/\s+/g, '').toUpperCase(),
+      )
+    : guests.find(
+        (g) =>
+          g.id !== editing.id &&
+          form.doc_number.trim() &&
+          g.doc_number.trim().replace(/\s+/g, '').toUpperCase() ===
+            form.doc_number.trim().replace(/\s+/g, '').toUpperCase(),
+      );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -451,6 +499,23 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
         }
       >
         <form id="guest-form" onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {duplicateDocMatch && (
+            <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-600/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+              <span>
+                Já existe um hóspede com este documento: <strong>{duplicateDocMatch.full_name}</strong> ({duplicateDocMatch.guest_uid || `#${duplicateDocMatch.id}`}).
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditModal(false);
+                  openDetails(duplicateDocMatch);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:brightness-95 cursor-pointer"
+              >
+                Ver Ficha Existente
+              </button>
+            </div>
+          )}
           <div className="sm:col-span-2">
             <label className="hms-label">Nome Completo</label>
             <input
@@ -604,7 +669,7 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
       <Modal
         open={!!detailData}
         onClose={() => setDetailData(null)}
-        title={detailData ? detailData.guest.full_name : ''}
+        title={detailData ? `${detailData.guest.full_name}${detailData.guest.guest_uid ? ` · ${detailData.guest.guest_uid}` : ''}` : ''}
         subtitle={
           detailData
             ? `${detailData.guest.doc_type}: ${detailData.guest.doc_number} · ${detailData.guest.phone}`
@@ -639,18 +704,105 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
               <h4 className="hms-label mb-2">Histórico de Reservas ({detailData.reservations.length})</h4>
               <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
                 {detailData.reservations.map((r) => (
-                  <div key={r.id} className="px-4 py-2.5 flex items-center justify-between tabular-nums">
-                    <div>
-                      <span className="font-mono font-semibold">{r.code}</span> · Quarto {r.room_number} ({r.category_name})
+                  <div key={r.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold">{r.code}</span>
+                      <span>· Quarto {r.room_number} ({r.category_name})</span>
                     </div>
-                    <div className="text-slate-500 font-mono">
-                      {formatDatePT(r.check_in_date)} → {formatDatePT(r.check_out_date)} ·{' '}
-                      <span className="font-sans font-semibold text-slate-900 dark:text-white">{r.status}</span>
+                    <div className="flex items-center gap-3 text-slate-500 font-mono">
+                      <span>
+                        {formatDatePT(r.check_in_date)} → {formatDatePT(r.check_out_date)} ·{' '}
+                        <span className="font-sans font-semibold text-slate-900 dark:text-white">{r.status}</span>
+                      </span>
+                      {onOpenReservation && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailData(null);
+                            onOpenReservation(r.id);
+                          }}
+                          className="font-sans font-semibold text-[#855F17] dark:text-[#E0BD74] hover:underline cursor-pointer"
+                        >
+                          Abrir
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
                 {detailData.reservations.length === 0 && (
                   <p className="p-4 text-slate-400">Sem reservas registadas.</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <h4 className="hms-label mb-2">Histórico de Hospedagens ({detailData.stays?.length || 0})</h4>
+              <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                {(detailData.stays || []).map((s) => (
+                  <div key={s.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <div>
+                      <span className="font-mono font-semibold">{s.stay_code}</span> · Quarto {s.room_number} ({s.category_name})
+                      {s.reservation_code ? (
+                        <span className="text-slate-400 ml-1">· Res. {s.reservation_code}</span>
+                      ) : (
+                        <span className="text-slate-400 ml-1">· Walk-in</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono text-slate-500">
+                        {formatDatePT(s.check_in_at)} → {formatDatePT(s.check_out_at || s.expected_check_out_date)} ·{' '}
+                        <span className="font-sans font-semibold text-slate-900 dark:text-white">{s.status}</span>
+                      </span>
+                      {onOpenRegistrationCard && s.reg_card_id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailData(null);
+                            onOpenRegistrationCard({ cardId: s.reg_card_id!, stayId: s.id, guestId: detailData.guest.id });
+                          }}
+                          className="font-sans font-semibold text-[#855F17] dark:text-[#E0BD74] hover:underline cursor-pointer"
+                        >
+                          Ficha {s.reg_number}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {(!detailData.stays || detailData.stays.length === 0) && (
+                  <p className="p-4 text-slate-400">Sem hospedagens registadas.</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <h4 className="hms-label mb-2">Fichas de Registo ({detailData.registration_cards?.length || 0})</h4>
+              <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                {(detailData.registration_cards || []).map((c) => (
+                  <div key={c.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                    <div>
+                      <span className="font-mono font-semibold">{c.reg_number}</span>
+                      {c.room_number ? ` · Quarto ${c.room_number}` : ''}
+                      {c.stay_code ? ` · ${c.stay_code}` : ''}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono text-slate-500">{c.checkin_datetime || formatDatePT(c.created_at)}</span>
+                      {onOpenRegistrationCard && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailData(null);
+                            onOpenRegistrationCard({ cardId: c.id, guestId: detailData.guest.id });
+                          }}
+                          className="font-sans font-semibold text-[#855F17] dark:text-[#E0BD74] hover:underline cursor-pointer"
+                        >
+                          Abrir Ficha
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {(!detailData.registration_cards || detailData.registration_cards.length === 0) && (
+                  <p className="p-4 text-slate-400">Sem fichas de registo associadas.</p>
                 )}
               </div>
             </div>

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BedDouble,
   Calendar,
   ChevronRight,
   Eye,
   History,
+  ImagePlus,
   LayoutGrid,
   List,
   Lock,
@@ -15,6 +16,7 @@ import {
   Users,
   Wifi,
   Wrench,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT, sanitizeImageUrl } from '../lib/format';
@@ -114,9 +116,10 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
     price_per_night: 65000,
     status: 'Disponível' as RoomStatus,
     featuresText: '',
-    photo_url: '/src/assets/images/room_standard_1797092823439.jpg',
+    photo_url: '',
     notes: '',
   });
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [detailRoom, setDetailRoom] = useState<Room | null>(null);
   const [roomHistory, setRoomHistory] = useState<Reservation[]>([]);
@@ -156,7 +159,7 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
       price_per_night: firstCat?.base_price || 65000,
       status: 'Disponível',
       featuresText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
-      photo_url: firstCat?.image_url || PHOTO_PRESETS[0].url,
+      photo_url: '',
       notes: '',
     });
     setEditModal(true);
@@ -174,10 +177,33 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
       price_per_night: room.price_per_night,
       status: room.status,
       featuresText: room.features.join(', '),
-      photo_url: room.photo_url || PHOTO_PRESETS[0].url,
+      photo_url: room.photo_url || '',
       notes: room.notes || '',
     });
     setEditModal(true);
+  };
+
+  const handleRoomPhotoUpload = (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      onNotify('error', 'Selecione uma imagem PNG, JPG, WEBP ou GIF.');
+      ev.target.value = '';
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      onNotify('error', 'A fotografia do quarto deve ter no máximo 3 MB.');
+      ev.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setForm((prev) => ({ ...prev, photo_url: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+    ev.target.value = '';
   };
 
   const openDetail = async (room: Room) => {
@@ -587,7 +613,6 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
                   price_per_night: cat ? cat.base_price : form.price_per_night,
                   capacity: cat ? cat.max_capacity : form.capacity,
                   beds: cat ? cat.default_beds : form.beds,
-                  photo_url: cat?.image_url || form.photo_url,
                 });
               }}
               className="hms-input"
@@ -677,30 +702,93 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
             </select>
           </div>
 
-          <div className="sm:col-span-2">
-            <label className="hms-label">Fotografia do Quarto</label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {PHOTO_PRESETS.map((p) => (
-                <button
-                  key={p.url}
-                  type="button"
-                  onClick={() => setForm({ ...form, photo_url: p.url })}
-                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
-                    form.photo_url === p.url
-                      ? 'border-[#B3883F] bg-[#B3883F]/10 text-[#96702D] dark:text-[#D1AC66] font-semibold'
-                      : 'border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+          <div className="sm:col-span-2 space-y-2.5">
+            <label className="hms-label">Fotografia do Quarto (Opcional)</label>
+            <div className="flex flex-col sm:flex-row gap-3.5 items-start">
+              <div className="w-full sm:w-40 h-28 rounded-xl border border-dashed border-slate-300 dark:border-white/[0.14] bg-[#FAFAF8] dark:bg-[#070D19] overflow-hidden flex items-center justify-center shrink-0 relative">
+                {sanitizeImageUrl(form.photo_url) ? (
+                  <>
+                    <img
+                      src={sanitizeImageUrl(form.photo_url)}
+                      alt="Pré-visualização do quarto"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, photo_url: '' })}
+                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black/85 cursor-pointer"
+                      title="Remover fotografia"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center gap-1 text-slate-400 dark:text-slate-500 text-[11px] px-2 text-center">
+                    <BedDouble className="w-5 h-5 opacity-60" />
+                    <span>Sem foto</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 w-full space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="hms-btn-secondary py-1.5 text-xs"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
+                    Carregar Foto
+                  </button>
+                  {form.photo_url && (
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, photo_url: '' })}
+                      className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/[0.08] text-slate-500 hover:text-rose-600 dark:text-slate-400 cursor-pointer"
+                    >
+                      Remover Foto
+                    </button>
+                  )}
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleRoomPhotoUpload}
+                    className="hidden"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 mr-1">Modelos:</span>
+                  {PHOTO_PRESETS.map((p) => (
+                    <button
+                      key={p.url}
+                      type="button"
+                      onClick={() => setForm({ ...form, photo_url: p.url })}
+                      className={`px-2 py-0.5 text-[11px] rounded-md border transition-colors cursor-pointer ${
+                        form.photo_url === p.url
+                          ? 'border-[#B3883F] bg-[#B3883F]/10 text-[#96702D] dark:text-[#D1AC66] font-semibold'
+                          : 'border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={form.photo_url.startsWith('data:image/') ? '' : form.photo_url}
+                  onChange={(e) => setForm({ ...form, photo_url: e.target.value })}
+                  placeholder={
+                    form.photo_url.startsWith('data:image/')
+                      ? 'Fotografia carregada do dispositivo (clique em Remover para trocar)'
+                      : 'Ou cole o URL da imagem (opcional)...'
+                  }
+                  className="hms-input text-xs font-mono"
+                />
+              </div>
             </div>
-            <input
-              type="text"
-              value={form.photo_url}
-              onChange={(e) => setForm({ ...form, photo_url: e.target.value })}
-              className="hms-input text-xs font-mono"
-            />
           </div>
 
           <div className="sm:col-span-2">

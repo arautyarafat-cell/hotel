@@ -19,7 +19,6 @@ import {
   Sun,
   UserCheck,
   Users,
-  UtensilsCrossed,
   Wallet,
   Wrench,
   X,
@@ -50,7 +49,6 @@ const ReportsModule = lazy(() => import('./components/ReportsModule').then((m) =
 const ReservationsModule = lazy(() =>
   import('./components/ReservationsModule').then((m) => ({ default: m.ReservationsModule })),
 );
-const RestaurantModule = lazy(() => import('./components/RestaurantModule').then((m) => ({ default: m.RestaurantModule })));
 const RoomsModule = lazy(() => import('./components/RoomsModule').then((m) => ({ default: m.RoomsModule })));
 const SettingsModule = lazy(() => import('./components/SettingsModule').then((m) => ({ default: m.SettingsModule })));
 const StockModule = lazy(() => import('./components/StockModule').then((m) => ({ default: m.StockModule })));
@@ -65,7 +63,6 @@ type ModuleId =
   | 'registration'
   | 'finance'
   | 'billing'
-  | 'restaurant'
   | 'stock'
   | 'employees'
   | 'housekeeping'
@@ -84,7 +81,15 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
-  const [regPrefill, setRegPrefill] = useState<{ guestId?: number | null; reservationId?: number | null }>({});
+  const [regPrefill, setRegPrefill] = useState<{
+    cardId?: number | null;
+    stayId?: number | null;
+    guestId?: number | null;
+    reservationId?: number | null;
+  }>({});
+  const [guestFocusId, setGuestFocusId] = useState<number | null>(null);
+  const [reservationFocusId, setReservationFocusId] = useState<number | null>(null);
+  const [receptionCheckInResId, setReceptionCheckInResId] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -231,7 +236,6 @@ export default function App() {
     {
       group: 'Serviços & Operação',
       items: [
-        { id: 'restaurant', label: 'Restaurante & Bar', icon: UtensilsCrossed, visible: true },
         { id: 'billing', label: 'Faturação', icon: CreditCard, visible: canBilling },
         { id: 'finance', label: 'Gestão Financeira', icon: Wallet, visible: canFinance },
         { id: 'stock', label: 'Stock & Economato', icon: Package, visible: true },
@@ -259,6 +263,15 @@ export default function App() {
       if (target.id !== 'registration') {
         setRegPrefill({});
       }
+      if (target.id !== 'guests') {
+        setGuestFocusId(null);
+      }
+      if (target.id !== 'reservations') {
+        setReservationFocusId(null);
+      }
+      if (target.id !== 'reception') {
+        setReceptionCheckInResId(null);
+      }
       setActiveModule(target.id);
       setMobileMenuOpen(false);
       apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
@@ -267,9 +280,32 @@ export default function App() {
     }
   };
 
-  const openRegistrationCard = (opts: { guestId?: number; reservationId?: number }) => {
+  const openRegistrationCard = (opts: {
+    cardId?: number;
+    stayId?: number;
+    guestId?: number;
+    reservationId?: number;
+  }) => {
     setRegPrefill(opts);
     setActiveModule('registration');
+    setMobileMenuOpen(false);
+  };
+
+  const openGuestProfile = (guestId: number) => {
+    setGuestFocusId(guestId);
+    setActiveModule('guests');
+    setMobileMenuOpen(false);
+  };
+
+  const openReservationView = (reservationId: number) => {
+    setReservationFocusId(reservationId);
+    setActiveModule('reservations');
+    setMobileMenuOpen(false);
+  };
+
+  const openCheckInForReservation = (reservationId: number) => {
+    setReceptionCheckInResId(reservationId);
+    setActiveModule('reception');
     setMobileMenuOpen(false);
   };
 
@@ -484,12 +520,24 @@ export default function App() {
               />
             )}
             {activeModule === 'reservations' && (
-              <ReservationsModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
+              <ReservationsModule
+                settings={settings}
+                canCreate={canCreate}
+                canEdit={canEdit}
+                initialReservationId={reservationFocusId}
+                onOpenGuest={openGuestProfile}
+                onStartCheckIn={openCheckInForReservation}
+                onOpenRegistrationCard={openRegistrationCard}
+                onNotify={notify}
+              />
             )}
             {activeModule === 'reception' && (
               <ReceptionModule
                 settings={settings}
                 canEdit={canEdit}
+                initialCheckInReservationId={receptionCheckInResId}
+                onOpenGuest={openGuestProfile}
+                onOpenReservation={openReservationView}
                 onOpenRegistrationCard={openRegistrationCard}
                 onNotify={notify}
               />
@@ -500,6 +548,8 @@ export default function App() {
                 canCreate={canCreate}
                 canEdit={canEdit}
                 canDelete={canDelete}
+                initialGuestId={guestFocusId}
+                onOpenReservation={openReservationView}
                 onOpenRegistrationCard={openRegistrationCard}
                 onNotify={notify}
               />
@@ -511,8 +561,12 @@ export default function App() {
                 canCreate={canCreate}
                 canEdit={canEdit}
                 canDelete={canDelete}
+                initialCardId={regPrefill.cardId}
+                initialStayId={regPrefill.stayId}
                 initialGuestId={regPrefill.guestId}
                 initialReservationId={regPrefill.reservationId}
+                onOpenGuest={openGuestProfile}
+                onOpenReservation={openReservationView}
                 onNotify={notify}
               />
             )}
@@ -521,9 +575,6 @@ export default function App() {
             )}
             {activeModule === 'billing' && canBilling && (
               <BillingModule settings={settings} canCreate={canCreate} onNotify={notify} />
-            )}
-            {activeModule === 'restaurant' && (
-              <RestaurantModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
             )}
             {activeModule === 'stock' && (
               <StockModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />

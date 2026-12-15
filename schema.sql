@@ -99,8 +99,14 @@ CREATE TABLE IF NOT EXISTS rooms (
   updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
+CREATE SEQUENCE IF NOT EXISTS guest_uid_seq;
+CREATE SEQUENCE IF NOT EXISTS reservation_code_seq;
+CREATE SEQUENCE IF NOT EXISTS reg_card_code_seq;
+CREATE SEQUENCE IF NOT EXISTS stay_code_seq;
+
 CREATE TABLE IF NOT EXISTS guests (
   id SERIAL PRIMARY KEY,
+  guest_uid TEXT NOT NULL UNIQUE DEFAULT ('HSP-' || lpad(nextval('guest_uid_seq')::text, 5, '0')),
   full_name TEXT NOT NULL,
   photo_url TEXT DEFAULT '',
   gender TEXT DEFAULT '',
@@ -133,7 +139,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   adults INTEGER NOT NULL DEFAULT 1,
   children INTEGER NOT NULL DEFAULT 0,
   companions_json TEXT NOT NULL DEFAULT '[]',
-  status TEXT NOT NULL DEFAULT 'Confirmada',
+  status TEXT NOT NULL DEFAULT 'Confirmada' CHECK (status IN ('Pendente', 'Confirmada', 'Cancelada', 'No-show', 'Em hospedagem', 'Concluída')),
   nightly_rate DOUBLE PRECISION NOT NULL,
   discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
   deposit_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -145,9 +151,52 @@ CREATE TABLE IF NOT EXISTS reservations (
   updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
-CREATE TABLE IF NOT EXISTS room_charges (
+CREATE TABLE IF NOT EXISTS reservation_guests (
   id SERIAL PRIMARY KEY,
   reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE RESTRICT,
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  role TEXT NOT NULL DEFAULT 'Acompanhante',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  UNIQUE (reservation_id, guest_id)
+);
+
+CREATE TABLE IF NOT EXISTS stays (
+  id SERIAL PRIMARY KEY,
+  stay_code TEXT NOT NULL UNIQUE,
+  reservation_id INTEGER UNIQUE REFERENCES reservations(id) ON DELETE SET NULL,
+  primary_guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE RESTRICT,
+  room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'Ativa' CHECK (status IN ('Ativa', 'Concluída')),
+  check_in_at TEXT NOT NULL,
+  expected_check_out_date TEXT NOT NULL,
+  check_out_at TEXT,
+  adults INTEGER NOT NULL DEFAULT 1,
+  children INTEGER NOT NULL DEFAULT 0,
+  nightly_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+  discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  deposit_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
+  total_room_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  notes TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS stay_guests (
+  id SERIAL PRIMARY KEY,
+  stay_id INTEGER NOT NULL REFERENCES stays(id) ON DELETE CASCADE,
+  guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE RESTRICT,
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  role TEXT NOT NULL DEFAULT 'Acompanhante',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  UNIQUE (stay_id, guest_id)
+);
+
+CREATE TABLE IF NOT EXISTS room_charges (
+  id SERIAL PRIMARY KEY,
+  reservation_id INTEGER REFERENCES reservations(id) ON DELETE CASCADE,
+  stay_id INTEGER REFERENCES stays(id) ON DELETE CASCADE,
   room_id INTEGER NOT NULL REFERENCES rooms(id),
   source TEXT NOT NULL,
   description TEXT NOT NULL,
@@ -164,6 +213,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   doc_number TEXT NOT NULL UNIQUE,
   doc_type TEXT NOT NULL,
   reservation_id INTEGER REFERENCES reservations(id),
+  stay_id INTEGER REFERENCES stays(id) ON DELETE SET NULL,
   guest_id INTEGER REFERENCES guests(id),
   issue_date TEXT NOT NULL,
   due_date TEXT NOT NULL,
@@ -184,6 +234,7 @@ CREATE TABLE IF NOT EXISTS payments (
   id SERIAL PRIMARY KEY,
   invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   reservation_id INTEGER REFERENCES reservations(id),
+  stay_id INTEGER REFERENCES stays(id) ON DELETE SET NULL,
   guest_id INTEGER REFERENCES guests(id),
   amount DOUBLE PRECISION NOT NULL,
   method TEXT NOT NULL,
@@ -245,53 +296,6 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   supplier_id INTEGER REFERENCES suppliers(id),
   created_by TEXT DEFAULT '',
   created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-);
-
-CREATE TABLE IF NOT EXISTS pos_products (
-  id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  category TEXT NOT NULL,
-  price DOUBLE PRECISION NOT NULL,
-  cost DOUBLE PRECISION NOT NULL DEFAULT 0,
-  stock_item_id INTEGER REFERENCES stock_items(id),
-  is_available INTEGER NOT NULL DEFAULT 1,
-  description TEXT DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS pos_tables (
-  id SERIAL PRIMARY KEY,
-  number TEXT NOT NULL UNIQUE,
-  area TEXT NOT NULL,
-  capacity INTEGER NOT NULL DEFAULT 4,
-  status TEXT NOT NULL DEFAULT 'Livre'
-);
-
-CREATE TABLE IF NOT EXISTS pos_orders (
-  id SERIAL PRIMARY KEY,
-  order_code TEXT NOT NULL UNIQUE,
-  table_id INTEGER REFERENCES pos_tables(id),
-  reservation_id INTEGER REFERENCES reservations(id),
-  guest_id INTEGER REFERENCES guests(id),
-  status TEXT NOT NULL DEFAULT 'Aberto',
-  payment_mode TEXT NOT NULL DEFAULT 'Imediato',
-  payment_method TEXT,
-  subtotal DOUBLE PRECISION NOT NULL DEFAULT 0,
-  tax_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
-  total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
-  notes TEXT DEFAULT '',
-  created_by TEXT DEFAULT '',
-  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-  closed_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS pos_order_items (
-  id SERIAL PRIMARY KEY,
-  order_id INTEGER NOT NULL REFERENCES pos_orders(id) ON DELETE CASCADE,
-  product_id INTEGER NOT NULL REFERENCES pos_products(id),
-  product_name TEXT NOT NULL,
-  quantity INTEGER NOT NULL,
-  unit_price DOUBLE PRECISION NOT NULL,
-  total_price DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS employees (
@@ -401,6 +405,7 @@ CREATE TABLE IF NOT EXISTS guest_registration_cards (
   reg_number TEXT NOT NULL UNIQUE,
   guest_id INTEGER REFERENCES guests(id) ON DELETE SET NULL,
   reservation_id INTEGER REFERENCES reservations(id) ON DELETE SET NULL,
+  stay_id INTEGER REFERENCES stays(id) ON DELETE SET NULL,
   full_name TEXT NOT NULL DEFAULT '',
   birth_date TEXT NOT NULL DEFAULT '',
   nationality TEXT NOT NULL DEFAULT '',
@@ -446,22 +451,31 @@ CREATE TABLE IF NOT EXISTS guest_registration_cards (
 
 -- Indexes for common queries
 CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users (lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_guests_doc_unique ON guests (upper(regexp_replace(trim(doc_number), '\s+', '', 'g'))) WHERE trim(doc_number) <> '';
 CREATE INDEX IF NOT EXISTS idx_reservations_dates_status ON reservations (room_id, status, check_in_date, check_out_date);
 CREATE INDEX IF NOT EXISTS idx_reservations_guest ON reservations (guest_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reservation_guests_primary ON reservation_guests (reservation_id) WHERE is_primary = TRUE;
+CREATE INDEX IF NOT EXISTS idx_reservation_guests_guest ON reservation_guests (guest_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stays_active_room ON stays (room_id) WHERE status = 'Ativa';
+CREATE INDEX IF NOT EXISTS idx_stays_guest ON stays (primary_guest_id);
+CREATE INDEX IF NOT EXISTS idx_stays_status ON stays (status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stay_guests_primary ON stay_guests (stay_id) WHERE is_primary = TRUE;
+CREATE INDEX IF NOT EXISTS idx_stay_guests_guest ON stay_guests (guest_id);
 CREATE INDEX IF NOT EXISTS idx_room_charges_reservation ON room_charges (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_room_charges_stay ON room_charges (stay_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_reservation ON invoices (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_stay ON invoices (stay_id);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments (invoice_id);
 CREATE INDEX IF NOT EXISTS idx_payments_guest ON payments (guest_id);
+CREATE INDEX IF NOT EXISTS idx_payments_stay ON payments (stay_id);
 CREATE INDEX IF NOT EXISTS idx_financial_tx_dates ON financial_transactions (type, status, paid_date, due_date);
 CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements (item_id);
-CREATE INDEX IF NOT EXISTS idx_pos_order_items_order ON pos_order_items (order_id);
 CREATE INDEX IF NOT EXISTS idx_housekeeping_status ON housekeeping_tasks (status, scheduled_date);
 CREATE INDEX IF NOT EXISTS idx_maintenance_status ON maintenance_tickets (status);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (id DESC);
 CREATE INDEX IF NOT EXISTS idx_reg_cards_guest ON guest_registration_cards (guest_id);
 CREATE INDEX IF NOT EXISTS idx_reg_cards_reservation ON guest_registration_cards (reservation_id);
+CREATE INDEX IF NOT EXISTS idx_reg_cards_stay ON guest_registration_cards (stay_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reg_cards_stay_unique ON guest_registration_cards (stay_id) WHERE stay_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reg_cards_reservation_unique ON guest_registration_cards (reservation_id) WHERE reservation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_reg_cards_created ON guest_registration_cards (id DESC);
-
-CREATE SEQUENCE IF NOT EXISTS reservation_code_seq;
-CREATE SEQUENCE IF NOT EXISTS pos_order_code_seq;
-CREATE SEQUENCE IF NOT EXISTS reg_card_code_seq;
