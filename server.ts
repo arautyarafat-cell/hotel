@@ -199,7 +199,7 @@ async function startServer() {
   } else {
     app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
     app.use(express.static(distDir, { maxAge: '1h', index: false }));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
