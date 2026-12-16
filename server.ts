@@ -8,6 +8,7 @@ import { closeDatabase, createBackupSnapshot, db, initializeSchema, seedInitialH
 import { registerCoreRoutes } from './server/routes.ts';
 import { registerOperationsRoutes } from './server/routesOperations.ts';
 import { registerRegistrationRoutes } from './server/routesRegistration.ts';
+import { registerStorageRoutes } from './server/routesStorage.ts';
 
 if (process.argv.includes('--prod')) {
   process.env.NODE_ENV = 'production';
@@ -131,6 +132,7 @@ async function startServer() {
   registerCoreRoutes(app);
   registerOperationsRoutes(app);
   registerRegistrationRoutes(app);
+  registerStorageRoutes(app);
 
   // Unknown API routes return clean JSON 404
   app.use('/api', (_req, res) => {

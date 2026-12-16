@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT, sanitizeImageUrl } from '../lib/format';
+import { uploadMediaFile } from '../lib/storageClient';
 import type { HotelSettings, Reservation, Room, RoomCategory, RoomStatus } from '../types/hms';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { DataTable, type Column } from './ui/DataTable';
@@ -125,6 +126,7 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
   const [roomHistory, setRoomHistory] = useState<Reservation[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<Room | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -183,27 +185,28 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
     setEditModal(true);
   };
 
-  const handleRoomPhotoUpload = (ev: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRoomPhotoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
+    ev.target.value = '';
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
       onNotify('error', 'Selecione uma imagem PNG, JPG, WEBP ou GIF.');
-      ev.target.value = '';
       return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      onNotify('error', 'A fotografia do quarto deve ter no máximo 3 MB.');
-      ev.target.value = '';
+    if (file.size > 10 * 1024 * 1024) {
+      onNotify('error', 'A fotografia original deve ter no máximo 10 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setForm((prev) => ({ ...prev, photo_url: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
-    ev.target.value = '';
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'rooms');
+      setForm((prev) => ({ ...prev, photo_url: uploaded.ref }));
+      onNotify('success', `Fotografia otimizada (${Math.round(uploaded.sizeBytes / 1024)} KB) e guardada.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao processar ou carregar fotografia.');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const openDetail = async (room: Room) => {
@@ -734,11 +737,12 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={uploadingPhoto}
                     onClick={() => photoInputRef.current?.click()}
                     className="hms-btn-secondary py-1.5 text-xs"
                   >
                     <ImagePlus className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
-                    Carregar Foto
+                    {uploadingPhoto ? 'A otimizar & enviar...' : 'Carregar Foto'}
                   </button>
                   {form.photo_url && (
                     <button

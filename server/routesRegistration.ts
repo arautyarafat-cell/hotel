@@ -21,7 +21,12 @@ function normalizeAttachedDocs(raw: unknown): AttachedRegistrationDocument[] {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const dataUrl = typeof obj.data_url === 'string' ? obj.data_url.trim() : '';
-    if (!/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(dataUrl)) {
+    const isAllowedRef =
+      dataUrl.startsWith('/') ||
+      /^https?:\/\//i.test(dataUrl) ||
+      /^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(dataUrl) ||
+      /^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(dataUrl);
+    if (!isAllowedRef) {
       continue;
     }
     cleaned.push({

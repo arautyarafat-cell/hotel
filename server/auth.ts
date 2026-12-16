@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db, verifyPassword } from './db.ts';
-import type { AuthUser, UserPermissions, UserRole } from '../src/types/hms.ts';
+import { SERVICES_OPERATIONS_ROLES, type AuthUser, type UserPermissions, type UserRole } from '../src/types/hms.ts';
 
 function isProductionMode(): boolean {
   return process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
@@ -273,6 +273,25 @@ export function requirePermission(permission: keyof UserPermissions) {
     });
   };
 }
+
+export function requireRole(...roles: readonly UserRole[]) {
+  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+    const user = req.authUser;
+    if (!user) {
+      res.status(401).json({ error: 'Sessão não autenticada.' });
+      return;
+    }
+    if (roles.includes(user.role)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: `Acesso negado: o seu perfil (${user.role}) não tem permissão para esta operação.`,
+    });
+  };
+}
+
+export const requireServicesOperations = requireRole(...SERVICES_OPERATIONS_ROLES);
 
 export function requireAnyPermission(...permissions: Array<keyof UserPermissions>) {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {

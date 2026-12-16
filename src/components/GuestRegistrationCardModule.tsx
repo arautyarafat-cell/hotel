@@ -19,6 +19,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { exportGuestRegistrationCardPDF } from '../lib/exports';
 import { diffDays, sanitizeDocumentUrl, sanitizeImageUrl, todayLuandaISO } from '../lib/format';
+import { isManagedStorageRef, openStorageDocument, uploadMediaFile } from '../lib/storageClient';
 import type {
   AttachedRegistrationDocument,
   Guest,
@@ -429,24 +430,23 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
     }
   };
 
-  const handleUploadDocuments = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadDocuments = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = '';
     if (files.length === 0) return;
 
-    files.forEach((file) => {
-      if (file.size > 4 * 1024 * 1024) {
-        onNotify('error', `"${file.name}" excede o limite de 4 MB.`);
-        return;
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) {
+        onNotify('error', `"${file.name}" excede o limite de 10 MB.`);
+        continue;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-        if (!dataUrl) return;
+      try {
+        const uploaded = await uploadMediaFile(file, 'documents');
         const docItem: AttachedRegistrationDocument = {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           name: file.name,
-          mime_type: file.type || 'application/octet-stream',
-          data_url: dataUrl,
+          mime_type: uploaded.contentType || file.type || 'application/octet-stream',
+          data_url: uploaded.ref,
           uploaded_at: new Date().toISOString(),
         };
         setForm((prev) => ({
@@ -455,10 +455,10 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
           attached_documents: [...prev.attached_documents, docItem].slice(0, 15),
         }));
         onNotify('success', `Documento "${file.name}" anexado à ficha.`);
-      };
-      reader.readAsDataURL(file);
-    });
-    e.target.value = '';
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : `Erro ao anexar "${file.name}".`);
+      }
+    }
   };
 
   const removeDocument = (docId: string) => {
@@ -1433,14 +1433,25 @@ export const GuestRegistrationCardModule: React.FC<GuestRegistrationCardModulePr
                   <p className="text-[11px] text-slate-400 mt-0.5">{docItem.mime_type}</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <a
-                    href={sanitizeDocumentUrl(docItem.data_url)}
-                    download={docItem.name}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0C1424] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
-                    title="Transferir documento"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                  </a>
+                  {isManagedStorageRef(docItem.data_url) ? (
+                    <button
+                      type="button"
+                      onClick={() => void openStorageDocument(docItem.data_url, docItem.name)}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0C1424] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                      title="Transferir documento"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <a
+                      href={sanitizeDocumentUrl(docItem.data_url)}
+                      download={docItem.name}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0C1424] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
+                      title="Transferir documento"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeDocument(docItem.id)}

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT, sanitizeDocumentUrl, sanitizeImageUrl, todayLuandaISO } from '../lib/format';
+import { isManagedStorageRef, openStorageDocument, prefetchStorageUrls, uploadMediaFile } from '../lib/storageClient';
 import type {
   AttendanceRecord,
   Employee,
@@ -29,6 +30,7 @@ import type {
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { DataTable, type Column } from './ui/DataTable';
 import { Modal } from './ui/Modal';
+import { StorageImage } from './ui/StorageImage';
 
 interface EmployeesModuleProps {
   settings: HotelSettings;
@@ -226,6 +228,8 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
 
   const [payrollConfirm, setPayrollConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
 
   const load = async () => {
     try {
@@ -237,6 +241,7 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
       setEmployees(res.employees);
       setAttendance(res.attendance);
       setLeaves(res.leaves);
+      void prefetchStorageUrls(res.employees.map((e) => e.photo_url));
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar equipa.');
     }
@@ -302,50 +307,58 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
     setEmpModal(true);
   };
 
-  const handlePhotoUpload = (ev: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
+    ev.target.value = '';
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      onNotify('error', 'Selecione uma imagem PNG, JPG ou WEBP.');
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      onNotify('error', 'Selecione uma imagem PNG, JPG, WEBP ou GIF.');
       return;
     }
-    if (file.size > 1024 * 1024) {
-      onNotify('error', 'A fotografia deve ter no máximo 1 MB.');
+    if (file.size > 10 * 1024 * 1024) {
+      onNotify('error', 'A fotografia original deve ter no máximo 10 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setEmpForm((prev) => ({ ...prev, photo_url: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'employees');
+      setEmpForm((prev) => ({ ...prev, photo_url: uploaded.ref }));
+      onNotify('success', `Fotografia otimizada (${Math.round(uploaded.sizeBytes / 1024)} KB) e guardada.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao processar ou carregar fotografia.');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
-  const handleDocFileUpload = (ev: React.ChangeEvent<HTMLInputElement>) => {
+  const handleDocFileUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
+    ev.target.value = '';
     if (!file) return;
     const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
     if (!allowed.includes(file.type)) {
       onNotify('error', 'Formato inválido. Anexe apenas PDF, PNG, JPG ou WEBP.');
       return;
     }
-    if (file.size > 1.5 * 1024 * 1024) {
-      onNotify('error', 'O ficheiro deve ter no máximo 1,5 MB.');
+    if (file.size > 10 * 1024 * 1024) {
+      onNotify('error', 'O ficheiro deve ter no máximo 10 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setDraftDoc((prev) => ({
-          ...prev,
-          title: prev.title || file.name.replace(/\.[^.]+$/, ''),
-          file_url: reader.result as string,
-          file_name: file.name,
-        }));
-      }
-    };
-    reader.readAsDataURL(file);
+    setUploadingDoc(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'documents');
+      setDraftDoc((prev) => ({
+        ...prev,
+        title: prev.title || file.name.replace(/\.[^.]+$/, ''),
+        file_url: uploaded.ref,
+        file_name: file.name,
+      }));
+      onNotify('success', `Documento "${file.name}" carregado em segurança.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar documento.');
+    } finally {
+      setUploadingDoc(false);
+    }
   };
 
   const addDraftDocument = () => {
@@ -478,13 +491,16 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
           .join('');
         return (
           <div className="flex items-center gap-3">
-            {photo ? (
-              <img src={photo} alt={e.full_name} className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-white/10 shrink-0" />
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-[#0A1628]/8 dark:bg-white/[0.06] text-[#0A1628] dark:text-[#D1AC66] flex items-center justify-center text-[11px] font-semibold shrink-0">
-                {initials}
-              </div>
-            )}
+            <StorageImage
+              src={photo}
+              alt={e.full_name}
+              className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-white/10 shrink-0"
+              fallback={
+                <div className="w-8 h-8 rounded-full bg-[#0A1628]/8 dark:bg-white/[0.06] text-[#0A1628] dark:text-[#D1AC66] flex items-center justify-center text-[11px] font-semibold shrink-0">
+                  {initials}
+                </div>
+              }
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300">
@@ -845,24 +861,29 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
             {empModalTab === 'personal' && (
               <div className="space-y-5">
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-[#FAFAF8] dark:bg-[#080E1A]">
-                  {sanitizeImageUrl(empForm.photo_url) ? (
-                    <img
-                      src={sanitizeImageUrl(empForm.photo_url)}
-                      alt="Fotografia"
-                      className="w-16 h-16 rounded-full object-cover border border-slate-200 dark:border-white/10 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-16 h-16 rounded-full bg-slate-200/70 dark:bg-white/[0.06] flex items-center justify-center text-slate-400 shrink-0">
-                      <User className="w-7 h-7" />
-                    </div>
-                  )}
+                  <StorageImage
+                    src={empForm.photo_url}
+                    alt="Fotografia"
+                    className="w-16 h-16 rounded-full object-cover border border-slate-200 dark:border-white/10 shrink-0"
+                    fallback={
+                      <div className="w-16 h-16 rounded-full bg-slate-200/70 dark:bg-white/[0.06] flex items-center justify-center text-slate-400 shrink-0">
+                        <User className="w-7 h-7" />
+                      </div>
+                    }
+                  />
                   <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="hms-label">Fotografia (Carregar Ficheiro)</label>
                       <label className="hms-btn-secondary cursor-pointer w-full justify-center">
                         <Upload className="w-3.5 h-3.5" />
-                        Selecionar Foto (JPG/PNG)
-                        <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoUpload} />
+                        {uploadingPhoto ? 'A otimizar & enviar...' : 'Selecionar Foto (JPG/PNG/WebP)'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={uploadingPhoto}
+                          onChange={handlePhotoUpload}
+                        />
                       </label>
                     </div>
                     <div>
@@ -870,7 +891,7 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
                       <input
                         type="text"
                         placeholder="https://..."
-                        value={empForm.photo_url}
+                        value={isManagedStorageRef(empForm.photo_url) ? '' : empForm.photo_url}
                         onChange={(e) => setEmpForm({ ...empForm, photo_url: e.target.value })}
                         className="hms-input"
                       />
@@ -1376,15 +1397,16 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="hms-label">Anexar Ficheiro (PDF / JPG / PNG até 1,5 MB) ou Link</label>
+                      <label className="hms-label">Anexar Ficheiro (PDF / JPG / PNG / WebP até 10 MB) ou Link</label>
                       <div className="flex gap-2">
                         <label className="hms-btn-secondary cursor-pointer shrink-0">
                           <Upload className="w-3.5 h-3.5" />
-                          Anexar Ficheiro
+                          {uploadingDoc ? 'A enviar...' : 'Anexar Ficheiro'}
                           <input
                             type="file"
                             accept="application/pdf,image/png,image/jpeg,image/webp"
                             className="hidden"
+                            disabled={uploadingDoc}
                             onChange={handleDocFileUpload}
                           />
                         </label>
@@ -1437,16 +1459,27 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {safeUrl && (
-                              <a
-                                href={safeUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                download={doc.file_name || undefined}
-                                className="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                                title="Abrir / Descarregar"
-                              >
-                                <ExternalLink className="w-4 h-4" />
-                              </a>
+                              isManagedStorageRef(safeUrl) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void openStorageDocument(safeUrl, doc.file_name || undefined)}
+                                  className="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                                  title="Abrir / Descarregar"
+                                >
+                                  <ExternalLink className="w-4 h-4" />
+                                </button>
+                              ) : (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  download={doc.file_name || undefined}
+                                  className="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                                  title="Abrir / Descarregar"
+                                >
+                                  <ExternalLink className="w-4 h-4" />
+                                </a>
+                              )
                             )}
                             <button
                               type="button"
@@ -1645,16 +1678,27 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
                           </p>
                         </div>
                         {safeUrl && (
-                          <a
-                            href={safeUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={doc.file_name || undefined}
-                            className="hms-btn-secondary px-2.5 py-1 text-[11px]"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            Abrir
-                          </a>
+                          isManagedStorageRef(safeUrl) ? (
+                            <button
+                              type="button"
+                              onClick={() => void openStorageDocument(safeUrl, doc.file_name || undefined)}
+                              className="hms-btn-secondary px-2.5 py-1 text-[11px] cursor-pointer"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Abrir
+                            </button>
+                          ) : (
+                            <a
+                              href={safeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={doc.file_name || undefined}
+                              className="hms-btn-secondary px-2.5 py-1 text-[11px]"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Abrir
+                            </a>
+                          )
                         )}
                       </div>
                     );

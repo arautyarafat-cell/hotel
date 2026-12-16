@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { ClipboardList, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ClipboardList, Eye, ImagePlus, Pencil, Plus, Trash2, User, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatCurrency, formatDatePT } from '../lib/format';
+import { formatCurrency, formatDatePT, sanitizeImageUrl } from '../lib/format';
+import { prefetchStorageUrls, uploadMediaFile } from '../lib/storageClient';
 import type { Guest, GuestRegistrationCard, HotelSettings, Payment, Reservation, Stay } from '../types/hms';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Modal } from './ui/Modal';
+import { StorageImage } from './ui/StorageImage';
 
 function getInitials(name: string): string {
   const parts = (name || '').trim().split(/\s+/).filter(Boolean);
@@ -76,11 +78,29 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Guest | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const handleGuestPhotoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'guests');
+      setForm((prev) => ({ ...prev, photo_url: uploaded.ref }));
+      onNotify('success', `Fotografia do hóspede otimizada (${Math.round(uploaded.sizeBytes / 1024)} KB) e guardada.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar fotografia do hóspede.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const load = async () => {
     try {
       const res = await apiFetch<{ guests: Guest[] }>('/api/guests');
       setGuests(res.guests);
+      void prefetchStorageUrls(res.guests.map((g) => g.photo_url));
       return res.guests;
     } catch (e) {
       onNotify('error', e instanceof Error ? e.message : 'Erro ao carregar hóspedes.');
@@ -365,16 +385,23 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
                   className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 items-center px-5 py-4 border-b border-[#E9E4DA] dark:border-[#24324D] hover:bg-[#FAF8F4] dark:hover:bg-[#152137] transition-colors cursor-pointer"
                 >
                   <div role="cell" className="flex items-center gap-3.5 min-w-0">
-                    <div
-                      aria-hidden="true"
-                      className={`shrink-0 w-[46px] h-[46px] rounded-full flex items-center justify-center text-sm font-extrabold ${
-                        vip
-                          ? 'bg-[#F6EDD9] text-[#855F17] dark:bg-[#33291A] dark:text-[#E0BD74]'
-                          : 'bg-[#E9E4DA] text-[#0C1629] dark:bg-[#24324D] dark:text-[#F1EEE7]'
-                      }`}
-                    >
-                      {getInitials(g.full_name)}
-                    </div>
+                    <StorageImage
+                      src={g.photo_url}
+                      alt={g.full_name}
+                      className="shrink-0 w-[46px] h-[46px] rounded-full object-cover border border-[#E9E4DA] dark:border-[#24324D]"
+                      fallback={
+                        <div
+                          aria-hidden="true"
+                          className={`shrink-0 w-[46px] h-[46px] rounded-full flex items-center justify-center text-sm font-extrabold ${
+                            vip
+                              ? 'bg-[#F6EDD9] text-[#855F17] dark:bg-[#33291A] dark:text-[#E0BD74]'
+                              : 'bg-[#E9E4DA] text-[#0C1629] dark:bg-[#24324D] dark:text-[#F1EEE7]'
+                          }`}
+                        >
+                          {getInitials(g.full_name)}
+                        </div>
+                      }
+                    />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[15px] font-bold truncate">{g.full_name}</span>
@@ -516,6 +543,42 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
               </button>
             </div>
           )}
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-4 p-3.5 rounded-xl border border-[#E9E4DA] dark:border-[#24324D] bg-[#FAF8F4] dark:bg-[#152137]">
+            <div className="relative w-14 h-14 rounded-full overflow-hidden border border-[#E9E4DA] dark:border-[#24324D] bg-white dark:bg-[#111B2E] flex items-center justify-center shrink-0">
+              {sanitizeImageUrl(form.photo_url) ? (
+                <StorageImage src={form.photo_url} alt="Fotografia do hóspede" className="w-full h-full object-cover" />
+              ) : (
+                <User className="w-6 h-6 text-[#5C6578] dark:text-[#A7B0C2]" />
+              )}
+            </div>
+            <div className="flex-1 min-w-[200px] space-y-1.5">
+              <div className="text-xs font-bold">Fotografia do Hóspede (Armazenamento Privado)</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="hms-btn-secondary cursor-pointer py-1.5 text-xs">
+                  <ImagePlus className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
+                  {uploadingPhoto ? 'A otimizar & enviar...' : 'Carregar Foto'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    disabled={uploadingPhoto}
+                    onChange={handleGuestPhotoUpload}
+                  />
+                </label>
+                {form.photo_url && (
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, photo_url: '' })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    Remover
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="sm:col-span-2">
             <label className="hms-label">Nome Completo</label>
             <input
@@ -679,6 +742,21 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
       >
         {detailData && (
           <div className="space-y-6 text-xs">
+            {sanitizeImageUrl(detailData.guest.photo_url) && (
+              <div className="flex items-center gap-3.5 pb-4 border-b border-slate-200/75 dark:border-white/[0.07]">
+                <StorageImage
+                  src={detailData.guest.photo_url}
+                  alt={detailData.guest.full_name}
+                  className="w-16 h-16 rounded-full object-cover border border-slate-200 dark:border-white/10 shrink-0"
+                />
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">{detailData.guest.full_name}</p>
+                  <p className="text-slate-500 dark:text-slate-400">
+                    {detailData.guest.nationality || 'Angolana'} · {detailData.guest.email || detailData.guest.phone}
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-4 border-b border-slate-200/75 dark:border-white/[0.07]">
               <div>
                 <span className="hms-label">Nascimento</span>

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Database, Download, Pencil, RotateCcw, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { Database, Download, ImagePlus, Pencil, RotateCcw, Save, ShieldCheck, Trash2, X } from 'lucide-react';
 import { apiFetch, getAuthToken } from '../lib/api';
-import { formatDateTimePT } from '../lib/format';
+import { formatDateTimePT, sanitizeImageUrl } from '../lib/format';
+import { uploadMediaFile } from '../lib/storageClient';
 import type { BackupRecord, HotelSettings, RoomCategory } from '../types/hms';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { StorageImage } from './ui/StorageImage';
 
 interface SettingsModuleProps {
   settings: HotelSettings;
@@ -20,6 +22,23 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
   const [newCat, setNewCat] = useState({ name: '', base_price: 75000, max_capacity: 2, default_beds: 1 });
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  const handleLogoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    setUploadingLogo(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'logos');
+      setForm((prev) => ({ ...prev, logo_url: uploaded.ref }));
+      onNotify('success', `Logótipo carregado (${Math.round(uploaded.sizeBytes / 1024)} KB) com transparência preservada.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar logótipo.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
 
   const loadExtras = async () => {
     try {
@@ -186,8 +205,40 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
             <input type="text" required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="hms-input" />
           </div>
           <div>
-            <label className="hms-label">URL do Logótipo</label>
-            <input type="text" value={form.logo_url} onChange={(e) => setForm({ ...form, logo_url: e.target.value })} className="hms-input font-mono text-xs" />
+            <label className="hms-label">Logótipo Institucional</label>
+            <div className="flex flex-wrap items-center gap-3">
+              {sanitizeImageUrl(form.logo_url) && (
+                <div className="relative w-12 h-12 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#070D19] flex items-center justify-center overflow-hidden shrink-0">
+                  <StorageImage src={form.logo_url} alt="Logótipo" className="max-w-full max-h-full object-contain p-1" />
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, logo_url: '' })}
+                    className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900/80 text-white flex items-center justify-center"
+                    title="Remover logótipo"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+              <label className="hms-btn-secondary cursor-pointer shrink-0">
+                <ImagePlus className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
+                {uploadingLogo ? 'A carregar...' : 'Carregar Logótipo'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  disabled={uploadingLogo}
+                  onChange={handleLogoUpload}
+                />
+              </label>
+              <input
+                type="text"
+                value={form.logo_url}
+                onChange={(e) => setForm({ ...form, logo_url: e.target.value })}
+                placeholder="Ou cole https://..."
+                className="hms-input font-mono text-xs flex-1 min-w-[180px]"
+              />
+            </div>
           </div>
         </div>
 

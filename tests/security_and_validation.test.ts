@@ -3,12 +3,15 @@ import test from 'node:test';
 import {
   hasPermission,
   HttpError,
+  requireServicesOperations,
   resolveSessionSecret,
   revokeAuthToken,
   signAuthToken,
   verifyAuthToken,
+  type AuthRequest,
 } from '../server/auth.ts';
 import { hashPassword, ROLE_DEFAULT_PERMISSIONS, verifyPassword } from '../server/db.ts';
+import { hasServicesOperationsAccess, type UserRole } from '../src/types/hms.ts';
 import {
   isIsoDateString,
   parseNonNegativeNumber,
@@ -97,4 +100,74 @@ test('validation helpers reject invalid IDs, negative numbers, and bad dates', (
 
   assert.equal(isIsoDateString('2026-12-15'), true);
   assert.equal(isIsoDateString('15/12/2026'), false);
+});
+
+test('hasServicesOperationsAccess and requireServicesOperations restrict access to Superadministrador, Administrador, and Gerente', () => {
+  const allowedRoles: UserRole[] = ['Superadministrador', 'Administrador', 'Gerente'];
+  const deniedRoles: UserRole[] = [
+    'Rececionista',
+    'Contabilista',
+    'Funcionário',
+    'Responsável de limpeza',
+    'Responsável de armazém',
+  ];
+
+  for (const role of allowedRoles) {
+    assert.equal(hasServicesOperationsAccess(role), true);
+  }
+  for (const role of deniedRoles) {
+    assert.equal(hasServicesOperationsAccess(role), false);
+  }
+
+  const invokeMiddleware = (role?: UserRole) => {
+    let statusCode: number | null = null;
+    let body: unknown = null;
+    let nextCalled = false;
+
+    const req = (
+      role
+        ? {
+            authUser: {
+              id: 10,
+              full_name: 'Utilizador Teste',
+              email: 'teste@hotel.ao',
+              role,
+              permissions: ROLE_DEFAULT_PERMISSIONS[role],
+              is_active: true,
+            },
+          }
+        : {}
+    ) as AuthRequest;
+
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+    } as unknown as Parameters<typeof requireServicesOperations>[1];
+
+    requireServicesOperations(req, res, () => {
+      nextCalled = true;
+    });
+
+    return { statusCode, body, nextCalled };
+  };
+
+  assert.equal(invokeMiddleware(undefined).statusCode, 401);
+
+  for (const role of allowedRoles) {
+    const result = invokeMiddleware(role);
+    assert.equal(result.nextCalled, true, `Expected ${role} to be allowed`);
+    assert.equal(result.statusCode, null);
+  }
+
+  for (const role of deniedRoles) {
+    const result = invokeMiddleware(role);
+    assert.equal(result.nextCalled, false, `Expected ${role} to be blocked`);
+    assert.equal(result.statusCode, 403);
+  }
 });

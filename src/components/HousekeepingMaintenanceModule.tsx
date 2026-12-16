@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Plus } from 'lucide-react';
+import { CheckCircle2, ImagePlus, Plus, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatCurrency, formatDatePT, todayLuandaISO } from '../lib/format';
+import { formatCurrency, formatDatePT, sanitizeImageUrl, todayLuandaISO } from '../lib/format';
+import { uploadMediaFile } from '../lib/storageClient';
 import type { Employee, HotelSettings, HousekeepingTask, MaintenanceTicket, Room } from '../types/hms';
 import { Modal } from './ui/Modal';
+import { StorageImage } from './ui/StorageImage';
 
 interface HousekeepingMaintenanceProps {
   initialTab: 'housekeeping' | 'maintenance';
@@ -50,6 +52,23 @@ export const HousekeepingMaintenanceModule: React.FC<HousekeepingMaintenanceProp
   });
 
   const [saving, setSaving] = useState(false);
+  const [uploadingMtPhoto, setUploadingMtPhoto] = useState(false);
+
+  const handleMtPhotoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    setUploadingMtPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'facilities');
+      setMtForm((prev) => ({ ...prev, photo_url: uploaded.ref }));
+      onNotify('success', `Fotografia carregada (${Math.round(uploaded.sizeBytes / 1024)} KB).`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar fotografia.');
+    } finally {
+      setUploadingMtPhoto(false);
+    }
+  };
 
   useEffect(() => {
     setTab(initialTab);
@@ -408,8 +427,40 @@ export const HousekeepingMaintenanceModule: React.FC<HousekeepingMaintenanceProp
             <textarea rows={2} required value={mtForm.description} onChange={(e) => setMtForm({ ...mtForm, description: e.target.value })} className="hms-input" />
           </div>
           <div>
-            <label className="hms-label">URL da Foto (opcional)</label>
-            <input type="url" value={mtForm.photo_url} onChange={(e) => setMtForm({ ...mtForm, photo_url: e.target.value })} placeholder="https://..." className="hms-input" />
+            <label className="hms-label">Fotografia da Ocorrência (opcional)</label>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {sanitizeImageUrl(mtForm.photo_url) && (
+                <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0">
+                  <StorageImage src={mtForm.photo_url} alt="Avaria" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setMtForm({ ...mtForm, photo_url: '' })}
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center"
+                    title="Remover fotografia"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+              <label className="hms-btn-secondary cursor-pointer shrink-0">
+                <ImagePlus className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
+                {uploadingMtPhoto ? 'A enviar...' : 'Carregar Foto'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  disabled={uploadingMtPhoto}
+                  onChange={handleMtPhotoUpload}
+                />
+              </label>
+              <input
+                type="url"
+                value={mtForm.photo_url}
+                onChange={(e) => setMtForm({ ...mtForm, photo_url: e.target.value })}
+                placeholder="Ou cole https://..."
+                className="hms-input flex-1 min-w-[160px]"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3.5">
             <div>

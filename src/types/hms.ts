@@ -8,6 +8,16 @@ export type UserRole =
   | 'Responsável de limpeza'
   | 'Responsável de armazém';
 
+export const SERVICES_OPERATIONS_ROLES: readonly UserRole[] = [
+  'Superadministrador',
+  'Administrador',
+  'Gerente',
+];
+
+export function hasServicesOperationsAccess(role: UserRole): boolean {
+  return SERVICES_OPERATIONS_ROLES.includes(role);
+}
+
 export interface UserPermissions {
   view: boolean;
   create: boolean;

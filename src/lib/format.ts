@@ -79,6 +79,7 @@ export function sanitizeImageUrl(url: string | null | undefined, fallback = ''):
   const trimmed = url.trim();
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return trimmed;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
   return fallback;
 }
@@ -88,6 +89,7 @@ export function sanitizeDocumentUrl(url: string | null | undefined, fallback = '
   const trimmed = url.trim();
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return trimmed;
   if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(trimmed)) return trimmed;
   return fallback;
 }

@@ -25,10 +25,12 @@ import {
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { Modal } from './components/ui/Modal';
+import { StorageImage } from './components/ui/StorageImage';
 import { ToastContainer, type ToastMessage } from './components/ui/Toast';
 import { apiFetch, setAuthToken } from './lib/api';
 import { sanitizeImageUrl } from './lib/format';
-import type { AuthUser, HotelSettings, NotificationItem } from './types/hms';
+import { clearStorageUrlCache } from './lib/storageClient';
+import { hasServicesOperationsAccess, type AuthUser, type HotelSettings, type NotificationItem } from './types/hms';
 
 const BillingModule = lazy(() => import('./components/BillingModule').then((m) => ({ default: m.BillingModule })));
 const DashboardModule = lazy(() => import('./components/DashboardModule').then((m) => ({ default: m.DashboardModule })));
@@ -148,6 +150,7 @@ export default function App() {
   };
 
   const handleAuthenticated = async (authUser: AuthUser) => {
+    clearStorageUrlCache();
     setUser(authUser);
     setNeedsSetup(false);
     await loadWorkspaceData();
@@ -155,6 +158,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    clearStorageUrlCache();
     setAuthToken(null);
     setUser(null);
     setSettings(null);
@@ -200,14 +204,15 @@ export default function App() {
   }
 
   const isSuper = user.role === 'Superadministrador';
+  const canServicesOperations = hasServicesOperationsAccess(user.role);
   const canCreate = isSuper || user.permissions.create;
   const canEdit = isSuper || user.permissions.edit;
   const canDelete = isSuper || user.permissions.delete;
-  const canFinance = isSuper || user.permissions.finance;
+  const canFinance = canServicesOperations && (isSuper || user.permissions.finance);
   const canReports = isSuper || user.permissions.reports;
   const canUsers = isSuper || user.permissions.users;
   const canSettings = isSuper || user.permissions.settings;
-  const canBilling = canCreate || canEdit || canFinance || canReports;
+  const canBilling = canServicesOperations && (canCreate || canEdit || canFinance || canReports);
 
   const navGroups: Array<{
     group: string;
@@ -238,10 +243,10 @@ export default function App() {
       items: [
         { id: 'billing', label: 'Faturação', icon: CreditCard, visible: canBilling },
         { id: 'finance', label: 'Gestão Financeira', icon: Wallet, visible: canFinance },
-        { id: 'stock', label: 'Stock & Economato', icon: Package, visible: true },
-        { id: 'employees', label: 'Recursos Humanos', icon: UserCheck, visible: true },
-        { id: 'housekeeping', label: 'Governança & Limpeza', icon: Sparkles, visible: true },
-        { id: 'maintenance', label: 'Manutenção', icon: Wrench, visible: true },
+        { id: 'stock', label: 'Stock & Economato', icon: Package, visible: canServicesOperations },
+        { id: 'employees', label: 'Recursos Humanos', icon: UserCheck, visible: canServicesOperations },
+        { id: 'housekeeping', label: 'Governança & Limpeza', icon: Sparkles, visible: canServicesOperations },
+        { id: 'maintenance', label: 'Manutenção', icon: Wrench, visible: canServicesOperations },
       ],
     },
     {
@@ -310,6 +315,13 @@ export default function App() {
   };
 
   const currentNav = allNavItems.find((n) => n.id === activeModule);
+  const userAvatarUrl = sanitizeImageUrl(user.avatar_url);
+  const userInitials = user.full_name
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('') || 'U';
 
   return (
     <div className="min-h-screen flex bg-[#F7F7F5] dark:bg-[#060B14] text-slate-900 dark:text-slate-100 print-reset">
@@ -404,11 +416,19 @@ export default function App() {
         {/* User Footer */}
         <div className="p-4 border-t border-white/[0.07] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={sanitizeImageUrl(user.avatar_url, '/src/assets/images/avatar_director_1797092826807.jpg')}
+            <StorageImage
+              src={userAvatarUrl}
               alt={user.full_name}
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-full object-cover ring-1 ring-white/15 shrink-0"
+              fallback={
+                <div
+                  aria-label={user.full_name}
+                  className="w-8 h-8 rounded-full border border-[#D1AC66]/45 bg-[#102038] text-[#D1AC66] flex items-center justify-center text-[11px] font-semibold shrink-0"
+                >
+                  {userInitials}
+                </div>
+              }
             />
             <div className="min-w-0">
               <p className="font-medium text-white truncate text-xs">{user.full_name}</p>
@@ -576,10 +596,10 @@ export default function App() {
             {activeModule === 'billing' && canBilling && (
               <BillingModule settings={settings} canCreate={canCreate} onNotify={notify} />
             )}
-            {activeModule === 'stock' && (
+            {activeModule === 'stock' && canServicesOperations && (
               <StockModule settings={settings} canCreate={canCreate} canEdit={canEdit} onNotify={notify} />
             )}
-            {activeModule === 'employees' && (
+            {activeModule === 'employees' && canServicesOperations && (
               <EmployeesModule
                 settings={settings}
                 canCreate={canCreate}
@@ -589,7 +609,7 @@ export default function App() {
                 onNotify={notify}
               />
             )}
-            {(activeModule === 'housekeeping' || activeModule === 'maintenance') && (
+            {(activeModule === 'housekeeping' || activeModule === 'maintenance') && canServicesOperations && (
               <HousekeepingMaintenanceModule
                 initialTab={activeModule}
                 settings={settings}

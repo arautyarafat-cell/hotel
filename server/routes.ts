@@ -39,7 +39,16 @@ import {
   syncReservationGuests,
   syncStayGuests,
 } from './hotelIntegration.ts';
-import type { NotificationItem, UserPermissions, UserRole } from '../src/types/hms.ts';
+import { hasServicesOperationsAccess, type NotificationItem, type UserPermissions, type UserRole } from '../src/types/hms.ts';
+
+const SERVICES_OPERATIONS_MODULES = new Set([
+  'billing',
+  'finance',
+  'stock',
+  'employees',
+  'housekeeping',
+  'maintenance',
+]);
 
 function sanitizeUrl(url: string | undefined, fallback = ''): string {
   if (!url) return fallback;
@@ -54,6 +63,7 @@ function sanitizeImageDataOrUrl(url: string | undefined, fallback = ''): string 
   const trimmed = url.trim();
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return trimmed;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
   return fallback;
 }
@@ -156,7 +166,7 @@ export function registerCoreRoutes(app: Express): void {
             hashPassword(password),
             'Superadministrador',
             JSON.stringify(perms),
-            '/src/assets/images/avatar_director_1797092826807.jpg',
+            '',
           ],
         );
         return Number(inserted!.id);
@@ -473,18 +483,26 @@ export function registerCoreRoutes(app: Express): void {
     return alerts;
   }
 
+  async function buildNotificationsForRole(role: UserRole): Promise<NotificationItem[]> {
+    const allAlerts = await buildNotifications();
+    if (hasServicesOperationsAccess(role)) {
+      return allAlerts;
+    }
+    return allAlerts.filter((al) => !SERVICES_OPERATIONS_MODULES.has(al.targetModule));
+  }
+
   app.get(
     '/api/notifications',
     requireAuth,
-    asyncHandler(async (_req, res) => {
-      res.json({ notifications: await buildNotifications() });
+    asyncHandler(async (req: AuthRequest, res) => {
+      res.json({ notifications: await buildNotificationsForRole(req.authUser!.role) });
     }),
   );
 
   app.get(
     '/api/dashboard',
     requireAuth,
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req: AuthRequest, res) => {
       const today = luandaToday();
       const monthPrefix = today.slice(0, 7);
       const yearPrefix = today.slice(0, 4);
@@ -577,7 +595,7 @@ export function registerCoreRoutes(app: Express): void {
           `SELECT method, COALESCE(SUM(amount), 0) as total, COUNT(*) as count FROM payments GROUP BY method ORDER BY total DESC`,
         ),
         db.all<Record<string, unknown>>(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 8`),
-        buildNotifications(),
+        buildNotificationsForRole(req.authUser!.role),
       ]);
 
       const totalRooms = rooms.length;
@@ -1132,7 +1150,7 @@ export function registerCoreRoutes(app: Express): void {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, guest_uid`,
         [
           b.full_name.trim(),
-          b.photo_url || '',
+          sanitizeImageDataOrUrl(b.photo_url, ''),
           b.gender || '',
           b.birth_date || '',
           b.nationality || 'Angolana',
@@ -1186,7 +1204,7 @@ export function registerCoreRoutes(app: Express): void {
         `UPDATE guests SET full_name=$1, photo_url=$2, gender=$3, birth_date=$4, nationality=$5, doc_type=$6, doc_number=$7, phone=$8, whatsapp=$9, email=$10, address=$11, country=$12, city=$13, preferences=$14, notes=$15, is_vip=$16 WHERE id=$17`,
         [
           b.full_name.trim(),
-          b.photo_url || '',
+          sanitizeImageDataOrUrl(b.photo_url, ''),
           b.gender || '',
           b.birth_date || '',
           b.nationality || 'Angolana',
@@ -2520,6 +2538,15 @@ export function registerCoreRoutes(app: Express): void {
           );
         }
 
+        const createdInvoiceRow = await tx.get<Record<string, unknown>>(
+          `SELECT i.*, g.full_name as guest_name, g.doc_number as guest_doc, r.code as reservation_code
+           FROM invoices i
+           LEFT JOIN guests g ON g.id = i.guest_id
+           LEFT JOIN reservations r ON r.id = i.reservation_id
+           WHERE i.id = $1`,
+          [invoiceId],
+        );
+
         return {
           invoiceId,
           docNumber,
@@ -2527,6 +2554,7 @@ export function registerCoreRoutes(app: Express): void {
           stayCode: stayRow.stay_code,
           stayId: stayRow.id,
           roomStatus: nextRoomStatus,
+          invoice: createdInvoiceRow ? { ...createdInvoiceRow, items } : undefined,
         };
       });
 
@@ -2544,6 +2572,7 @@ export function registerCoreRoutes(app: Express): void {
         doc_number: checkoutResult.docNumber,
         grand_total: checkoutResult.grandTotal,
         room_status: checkoutResult.roomStatus,
+        invoice: checkoutResult.invoice,
       });
     }),
   );

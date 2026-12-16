@@ -8,6 +8,7 @@ import {
   requireAnyPermission,
   requireAuth,
   requirePermission,
+  requireServicesOperations,
   type AuthRequest,
 } from './auth.ts';
 import {
@@ -43,6 +44,7 @@ function sanitizeImageDataOrUrl(url: string | undefined, fallback = ''): string 
   const trimmed = url.trim();
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return trimmed;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
   return fallback;
 }
@@ -52,6 +54,7 @@ function sanitizeDocumentDataOrUrl(url: string | undefined): string {
   const trimmed = url.trim();
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^storage:\/\/(public|private)\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return trimmed;
   if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(trimmed)) return trimmed;
   return '';
 }
@@ -105,6 +108,12 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
 }
 
 export function registerOperationsRoutes(app: Express): void {
+  app.use(
+    ['/api/finance', '/api/billing', '/api/stock', '/api/employees', '/api/housekeeping', '/api/maintenance'],
+    requireAuth,
+    requireServicesOperations,
+  );
+
   // ---------------- FINANCE ----------------
   app.get(
     '/api/finance/transactions',
@@ -1108,7 +1117,7 @@ export function registerOperationsRoutes(app: Express): void {
           b.area || 'Geral',
           b.title.trim(),
           b.description.trim(),
-          sanitizeUrl(b.photo_url, ''),
+          sanitizeImageDataOrUrl(b.photo_url, ''),
           b.priority || 'Média',
           b.assigned_employee_id ? Number(b.assigned_employee_id) : null,
           b.status || 'Aberto',
@@ -1555,7 +1564,7 @@ export function registerOperationsRoutes(app: Express): void {
          WHERE id = 1`,
         [
           b.hotel_name ?? cur.hotel_name,
-          b.logo_url !== undefined ? sanitizeUrl(b.logo_url, '') : cur.logo_url,
+          b.logo_url !== undefined ? sanitizeImageDataOrUrl(b.logo_url, '') : cur.logo_url,
           b.address ?? cur.address,
           b.phone ?? cur.phone,
           b.email ?? cur.email,

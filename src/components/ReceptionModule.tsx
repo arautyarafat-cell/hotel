@@ -363,7 +363,7 @@ export const ReceptionModule: React.FC<ReceptionModuleProps> = ({
     if (!checkOutTarget) return;
     setSaving(true);
     try {
-      const res = await apiFetch<{ invoice_id: number; doc_number: string; room_status: string }>('/api/reception/checkout', {
+      const res = await apiFetch<{ invoice_id: number; doc_number: string; room_status: string; invoice?: Invoice }>('/api/reception/checkout', {
         method: 'POST',
         body: JSON.stringify({
           stay_id: checkOutTarget.id,
@@ -371,9 +371,7 @@ export const ReceptionModule: React.FC<ReceptionModuleProps> = ({
         }),
       });
       onNotify('success', `Check-out concluído! Fatura ${res.doc_number} emitida · Quarto ${res.room_status}.`);
-      const invRes = await apiFetch<{ invoices: Invoice[] }>('/api/billing/invoices');
-      const createdInv = invRes.invoices.find((i) => i.id === res.invoice_id);
-      if (createdInv) exportInvoicePDF(createdInv, settings);
+      if (res.invoice) exportInvoicePDF(res.invoice, settings);
       setCheckOutTarget(null);
       await load();
     } catch (err) {
