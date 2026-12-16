@@ -666,7 +666,12 @@ export function registerOperationsRoutes(app: Express): void {
     asyncHandler(async (req: AuthRequest, res) => {
       const canViewSensitive = hasPermission(req.authUser!, 'finance') || hasPermission(req.authUser!, 'users');
       const [rawEmployees, attendance, leaves] = await Promise.all([
-        db.all<Record<string, unknown>>(`SELECT * FROM employees ORDER BY department ASC, full_name ASC`),
+        db.all<Record<string, unknown>>(
+          `SELECT e.*, u.id as user_id, u.role as user_role, u.email as user_email, u.is_active as user_is_active_int
+           FROM employees e
+           LEFT JOIN users u ON u.employee_id = e.id
+           ORDER BY e.department ASC, e.full_name ASC`,
+        ),
         db.all(
           `SELECT a.*, e.full_name as employee_name, e.department FROM employee_attendance a JOIN employees e ON e.id = a.employee_id ORDER BY a.date DESC, a.id DESC LIMIT 100`,
         ),
@@ -675,9 +680,17 @@ export function registerOperationsRoutes(app: Express): void {
         ),
       ]);
       const employees = rawEmployees.map((emp) => {
+        const userMeta = {
+          user_id: emp.user_id ? Number(emp.user_id) : null,
+          user_role: (emp.user_role as string | null) ?? null,
+          user_email: (emp.user_email as string | null) ?? null,
+          user_is_active: emp.user_id ? emp.user_is_active_int === 1 : null,
+        };
         if (canViewSensitive) {
+          const { user_is_active_int: _omit, ...rest } = emp;
           return {
-            ...emp,
+            ...rest,
+            ...userMeta,
             documents: normalizeEmployeeDocuments(parseJson<unknown[]>(emp.documents_json as string | undefined, [])),
           };
         }
@@ -694,6 +707,7 @@ export function registerOperationsRoutes(app: Express): void {
           schedule_days: emp.schedule_days,
           hire_date: emp.hire_date,
           status: emp.status,
+          ...userMeta,
           salary: 0,
           allowances: 0,
           doc_type: '',
@@ -904,6 +918,69 @@ export function registerOperationsRoutes(app: Express): void {
           id,
         ],
       );
+
+      const linkedUser = await db.get<{ id: number; email: string }>(
+        `SELECT id, email FROM users WHERE employee_id = $1`,
+        [id],
+      );
+      if (linkedUser) {
+        const empEmail = String(b.email || '').trim().toLowerCase();
+        let nextUserEmail = linkedUser.email;
+        if (empEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(empEmail)) {
+          const emailTaken = await db.get<{ id: number }>(
+            `SELECT id FROM users WHERE lower(email) = $1 AND id <> $2`,
+            [empEmail, linkedUser.id],
+          );
+          if (!emailTaken) {
+            nextUserEmail = empEmail;
+          }
+        }
+        await db.run(
+          `UPDATE users SET
+            full_name = $1,
+            email = $2,
+            avatar_url = CASE WHEN $3 <> '' THEN $3 ELSE avatar_url END,
+            phone = $4,
+            alt_phone = $5,
+            birth_date = $6,
+            gender = $7,
+            nationality = $8,
+            doc_type = $9,
+            doc_number = $10,
+            nif = $11,
+            address = $12,
+            city = $13,
+            department = $14,
+            job_title = $15,
+            emergency_contact_name = $16,
+            emergency_contact_phone = $17,
+            updated_at = $18
+           WHERE id = $19`,
+          [
+            fullName,
+            nextUserEmail,
+            photoUrl,
+            phone,
+            String(b.alt_phone || '').trim(),
+            String(b.birth_date || ''),
+            String(b.gender || ''),
+            String(b.nationality || 'Angolana'),
+            String(b.doc_type || 'BI'),
+            String(b.doc_number || '').trim(),
+            String(b.nif || '').trim(),
+            String(b.address || '').trim(),
+            String(b.city || 'Luanda').trim(),
+            department,
+            roleTitle,
+            String(b.emergency_contact_name || '').trim(),
+            String(b.emergency_contact_phone || '').trim(),
+            new Date().toISOString(),
+            linkedUser.id,
+          ],
+        );
+        invalidateUserCache(linkedUser.id);
+      }
+
       await logAudit(req.authUser!, 'Editar Funcionário', 'Recursos Humanos', id, `${employeeCode} — ${fullName}`);
       res.json({ ok: true });
     }),
@@ -1359,15 +1436,41 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('users'),
     asyncHandler(async (_req, res) => {
-      const rows = await db.all<Record<string, unknown>>(
-        `SELECT id, full_name, email, role, permissions_json, is_active, avatar_url, last_login, created_at FROM users ORDER BY id ASC`,
-      );
+      const [rows, unlinkedEmployees] = await Promise.all([
+        db.all<Record<string, unknown>>(
+          `SELECT
+            u.id, u.employee_id, u.full_name, u.email, u.role, u.permissions_json, u.is_active,
+            u.avatar_url, u.phone, u.alt_phone, u.birth_date, u.gender, u.nationality,
+            u.doc_type, u.doc_number, u.nif, u.address, u.city,
+            u.department, u.job_title, u.emergency_contact_name, u.emergency_contact_phone, u.bio,
+            u.last_login, u.created_at, u.updated_at,
+            e.employee_code, e.status as employee_status,
+            e.department as employee_department, e.role_title as employee_role_title,
+            e.hire_date as employee_hire_date, e.shift as employee_shift
+           FROM users u
+           LEFT JOIN employees e ON e.id = u.employee_id
+           ORDER BY u.id ASC`,
+        ),
+        db.all<Record<string, unknown>>(
+          `SELECT
+            e.id, e.employee_code, e.full_name, e.photo_url, e.birth_date, e.gender, e.nationality,
+            e.doc_type, e.doc_number, e.nif, e.role_title, e.department, e.phone, e.alt_phone,
+            e.email, e.address, e.city, e.emergency_contact_name, e.emergency_contact_phone,
+            e.shift, e.hire_date, e.status
+           FROM employees e
+           LEFT JOIN users u ON u.employee_id = e.id
+           WHERE u.id IS NULL
+           ORDER BY (e.status = 'Ativo') DESC, e.department ASC, e.full_name ASC`,
+        ),
+      ]);
       res.json({
         users: rows.map((u) => ({
           ...u,
+          employee_id: u.employee_id ? Number(u.employee_id) : null,
           permissions: parseJson<UserPermissions>(u.permissions_json as string, ROLE_DEFAULT_PERMISSIONS.Funcionário),
           is_active: u.is_active === 1,
         })),
+        unlinkedEmployees,
       });
     }),
   );
@@ -1377,42 +1480,113 @@ export function registerOperationsRoutes(app: Express): void {
     requireAuth,
     requirePermission('users'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const { full_name, email, password, role, permissions, is_active } = req.body as {
-        full_name: string;
-        email: string;
-        password: string;
-        role: UserRole;
-        permissions?: UserPermissions;
-        is_active?: boolean;
-      };
-      if (!full_name?.trim() || !email?.trim() || !password || password.length < 6) {
-        res.status(400).json({ error: 'Nome, email e palavra-passe (mín. 6 caracteres) são obrigatórios.' });
+      const b = req.body as Record<string, unknown>;
+      const full_name = typeof b.full_name === 'string' ? b.full_name.trim() : '';
+      const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
+      const password = typeof b.password === 'string' ? b.password : '';
+      const role = b.role as UserRole;
+      const permissions = b.permissions as UserPermissions | undefined;
+      const is_active = b.is_active !== false;
+      const rawEmpId = b.employee_id;
+      const employeeId =
+        rawEmpId !== undefined && rawEmpId !== null && rawEmpId !== ''
+          ? parsePositiveIntId(rawEmpId, 'ID do funcionário')
+          : null;
+
+      if (!full_name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password || password.length < 6) {
+        res.status(400).json({ error: 'Nome, email válido e palavra-passe (mín. 6 caracteres) são obrigatórios.' });
         return;
       }
       if (role === 'Superadministrador' && req.authUser!.role !== 'Superadministrador') {
         res.status(403).json({ error: 'Apenas o Superadministrador pode criar contas de nível Superadministrador.' });
         return;
       }
-      const exists = await db.get(`SELECT id FROM users WHERE lower(email) = $1`, [email.trim().toLowerCase()]);
+
+      const exists = await db.get(`SELECT id FROM users WHERE lower(email) = $1`, [email]);
       if (exists) {
         res.status(409).json({ error: 'Já existe um utilizador registado com este email.' });
         return;
       }
-      const finalPerms = permissions || ROLE_DEFAULT_PERMISSIONS[role] || ROLE_DEFAULT_PERMISSIONS.Funcionário;
-      const inserted = await db.get<{ id: number }>(
-        `INSERT INTO users (full_name, email, password_hash, role, permissions_json, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [
-          full_name.trim(),
-          email.trim().toLowerCase(),
-          hashPassword(password),
-          role,
-          JSON.stringify(finalPerms),
-          is_active !== false ? 1 : 0,
-        ],
+
+      let linkedEmployee: Record<string, unknown> | undefined;
+      if (employeeId !== null) {
+        linkedEmployee = await db.get<Record<string, unknown>>(`SELECT * FROM employees WHERE id = $1`, [employeeId]);
+        if (!linkedEmployee) {
+          res.status(404).json({ error: 'Funcionário de Recursos Humanos não encontrado.' });
+          return;
+        }
+        const alreadyLinked = await db.get<{ id: number }>(`SELECT id FROM users WHERE employee_id = $1`, [employeeId]);
+        if (alreadyLinked) {
+          res.status(409).json({ error: 'Este colaborador já possui uma conta de utilizador associada.' });
+          return;
+        }
+      }
+
+      const strOrEmp = (field: string, empField = field, fallback = '') => {
+        const val = typeof b[field] === 'string' ? (b[field] as string).trim() : '';
+        if (val) return val;
+        const empVal = linkedEmployee && typeof linkedEmployee[empField] === 'string'
+          ? (linkedEmployee[empField] as string).trim()
+          : '';
+        return empVal || fallback;
+      };
+
+      const avatarUrl = sanitizeImageDataOrUrl(
+        typeof b.avatar_url === 'string' && b.avatar_url.trim()
+          ? b.avatar_url
+          : (linkedEmployee?.photo_url as string | undefined) || '',
       );
-      const id = Number(inserted!.id);
-      await logAudit(req.authUser!, 'Criar Utilizador', 'Utilizadores', id, `${full_name} (${role})`);
+      const finalPerms = permissions || ROLE_DEFAULT_PERMISSIONS[role] || ROLE_DEFAULT_PERMISSIONS.Funcionário;
+      const nowIso = new Date().toISOString();
+
+      const id = await withTransaction(async (tx) => {
+        const inserted = await tx.get<{ id: number }>(
+          `INSERT INTO users (
+            employee_id, full_name, email, password_hash, role, permissions_json, is_active,
+            avatar_url, phone, alt_phone, birth_date, gender, nationality,
+            doc_type, doc_number, nif, address, city, department, job_title,
+            emergency_contact_name, emergency_contact_phone, bio, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, $17, $18, $19, $20,
+            $21, $22, $23, $24
+          ) RETURNING id`,
+          [
+            employeeId,
+            full_name,
+            email,
+            hashPassword(password),
+            role,
+            JSON.stringify(finalPerms),
+            is_active ? 1 : 0,
+            avatarUrl,
+            strOrEmp('phone'),
+            strOrEmp('alt_phone'),
+            strOrEmp('birth_date'),
+            strOrEmp('gender'),
+            strOrEmp('nationality', 'nationality', 'Angolana'),
+            strOrEmp('doc_type', 'doc_type', 'BI'),
+            strOrEmp('doc_number'),
+            strOrEmp('nif'),
+            strOrEmp('address'),
+            strOrEmp('city', 'city', 'Luanda'),
+            strOrEmp('department'),
+            strOrEmp('job_title', 'role_title'),
+            strOrEmp('emergency_contact_name'),
+            strOrEmp('emergency_contact_phone'),
+            typeof b.bio === 'string' ? b.bio.trim() : '',
+            nowIso,
+          ],
+        );
+        if (employeeId !== null && linkedEmployee && !String(linkedEmployee.email || '').trim()) {
+          await tx.run(`UPDATE employees SET email = $1 WHERE id = $2`, [email, employeeId]);
+        }
+        return Number(inserted!.id);
+      });
+
+      const empTag = linkedEmployee ? ` · RH ${String(linkedEmployee.employee_code || '')}` : '';
+      await logAudit(req.authUser!, 'Criar Utilizador', 'Utilizadores', id, `${full_name} (${role})${empTag}`);
       res.status(201).json({ id });
     }),
   );
@@ -1423,19 +1597,35 @@ export function registerOperationsRoutes(app: Express): void {
     requirePermission('users'),
     asyncHandler(async (req: AuthRequest, res) => {
       const id = parsePositiveIntId(req.params.id, 'ID do utilizador');
-      const { full_name, email, role, permissions, is_active, new_password } = req.body;
-      if (!full_name?.trim() || !email?.trim() || !role) {
-        res.status(400).json({ error: 'Nome, e-mail e perfil são obrigatórios.' });
+      const b = req.body as Record<string, unknown>;
+      const full_name = typeof b.full_name === 'string' ? b.full_name.trim() : '';
+      const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
+      const role = b.role as UserRole;
+      const permissions = b.permissions as UserPermissions | undefined;
+      const is_active = Boolean(b.is_active);
+      const new_password = typeof b.new_password === 'string' ? b.new_password : '';
+
+      if (!full_name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !role) {
+        res.status(400).json({ error: 'Nome, e-mail válido e perfil são obrigatórios.' });
         return;
       }
-      const existing = await db.get<{ role: string; is_active: number; permissions_json: string }>(
-        `SELECT role, is_active, permissions_json FROM users WHERE id = $1`,
+      const existing = await db.get<Record<string, unknown>>(
+        `SELECT * FROM users WHERE id = $1`,
         [id],
       );
       if (!existing) {
         res.status(404).json({ error: 'Utilizador não encontrado.' });
         return;
       }
+      const duplicateEmail = await db.get<{ id: number }>(
+        `SELECT id FROM users WHERE lower(email) = $1 AND id <> $2`,
+        [email, id],
+      );
+      if (duplicateEmail) {
+        res.status(409).json({ error: 'Já existe outro utilizador registado com este e-mail.' });
+        return;
+      }
+
       if (
         (existing.role === 'Superadministrador' || role === 'Superadministrador') &&
         req.authUser!.role !== 'Superadministrador'
@@ -1453,27 +1643,83 @@ export function registerOperationsRoutes(app: Express): void {
           return;
         }
       }
-      const permJson = permissions ? JSON.stringify(permissions) : existing.permissions_json;
+
+      let nextEmployeeId: number | null = existing.employee_id ? Number(existing.employee_id) : null;
+      if (b.employee_id !== undefined) {
+        if (b.employee_id === null || b.employee_id === '') {
+          nextEmployeeId = null;
+        } else {
+          const parsedEmpId = parsePositiveIntId(b.employee_id, 'ID do funcionário');
+          const empExists = await db.get<{ id: number }>(`SELECT id FROM employees WHERE id = $1`, [parsedEmpId]);
+          if (!empExists) {
+            res.status(404).json({ error: 'Funcionário de Recursos Humanos não encontrado.' });
+            return;
+          }
+          const linkedElsewhere = await db.get<{ id: number }>(
+            `SELECT id FROM users WHERE employee_id = $1 AND id <> $2`,
+            [parsedEmpId, id],
+          );
+          if (linkedElsewhere) {
+            res.status(409).json({ error: 'Este colaborador já está associado a outra conta de utilizador.' });
+            return;
+          }
+          nextEmployeeId = parsedEmpId;
+        }
+      }
+
+      const permJson = permissions ? JSON.stringify(permissions) : String(existing.permissions_json);
       const shouldBumpTokenVersion =
         !is_active ||
         existing.role !== role ||
         permJson !== existing.permissions_json ||
-        Boolean(new_password && String(new_password).length >= 6);
+        Boolean(new_password && new_password.length >= 6);
+
+      const pickStr = (field: string, fallback = '') =>
+        typeof b[field] === 'string' ? (b[field] as string).trim() : String(existing[field] ?? fallback);
+
+      const avatarUrl =
+        b.avatar_url !== undefined
+          ? sanitizeImageDataOrUrl(typeof b.avatar_url === 'string' ? b.avatar_url : '')
+          : String(existing.avatar_url ?? '');
 
       await db.run(
-        `UPDATE users SET full_name=$1, email=$2, role=$3, permissions_json=$4, is_active=$5, token_version = COALESCE(token_version, 1) + $6 WHERE id=$7`,
+        `UPDATE users SET
+          employee_id=$1, full_name=$2, email=$3, role=$4, permissions_json=$5, is_active=$6,
+          avatar_url=$7, phone=$8, alt_phone=$9, birth_date=$10, gender=$11, nationality=$12,
+          doc_type=$13, doc_number=$14, nif=$15, address=$16, city=$17, department=$18, job_title=$19,
+          emergency_contact_name=$20, emergency_contact_phone=$21, bio=$22, updated_at=$23,
+          token_version = COALESCE(token_version, 1) + $24
+         WHERE id=$25`,
         [
-          full_name.trim(),
-          email.trim().toLowerCase(),
+          nextEmployeeId,
+          full_name,
+          email,
           role,
           permJson,
           is_active ? 1 : 0,
+          avatarUrl,
+          pickStr('phone'),
+          pickStr('alt_phone'),
+          pickStr('birth_date'),
+          pickStr('gender'),
+          pickStr('nationality', 'Angolana') || 'Angolana',
+          pickStr('doc_type', 'BI') || 'BI',
+          pickStr('doc_number'),
+          pickStr('nif'),
+          pickStr('address'),
+          pickStr('city', 'Luanda') || 'Luanda',
+          pickStr('department'),
+          pickStr('job_title'),
+          pickStr('emergency_contact_name'),
+          pickStr('emergency_contact_phone'),
+          pickStr('bio'),
+          new Date().toISOString(),
           shouldBumpTokenVersion ? 1 : 0,
           id,
         ],
       );
-      if (new_password && String(new_password).length >= 6) {
-        await db.run(`UPDATE users SET password_hash=$1 WHERE id=$2`, [hashPassword(String(new_password)), id]);
+      if (new_password && new_password.length >= 6) {
+        await db.run(`UPDATE users SET password_hash=$1 WHERE id=$2`, [hashPassword(new_password), id]);
       }
       invalidateUserCache(id);
       await logAudit(req.authUser!, 'Editar Utilizador', 'Utilizadores', id, `${full_name} (${role})`);

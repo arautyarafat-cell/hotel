@@ -326,16 +326,6 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
 
   const columns: Column<Reservation>[] = [
     {
-      key: 'code',
-      header: 'Código',
-      render: (r) => (
-        <div>
-          <p className="font-mono font-semibold text-slate-900 dark:text-white">{r.code}</p>
-          <p className="text-[11px] text-slate-400">{r.channel}</p>
-        </div>
-      ),
-    },
-    {
       key: 'guest',
       header: 'Hóspede',
       render: (r) => (

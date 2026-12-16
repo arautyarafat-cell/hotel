@@ -4,10 +4,11 @@ import {
   BedDouble,
   Bell,
   CalendarDays,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   CreditCard,
   DoorOpen,
-  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -18,13 +19,14 @@ import {
   Sparkles,
   Sun,
   UserCheck,
+  UserCog,
   Users,
   Wallet,
   Wrench,
   X,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
-import { Modal } from './components/ui/Modal';
+import { UserProfileModal, type ProfileModalTab } from './components/UserProfileModal';
 import { StorageImage } from './components/ui/StorageImage';
 import { ToastContainer, type ToastMessage } from './components/ui/Toast';
 import { apiFetch, setAuthToken } from './lib/api';
@@ -78,6 +80,7 @@ export default function App() {
   const [bootLoading, setBootLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hotelNameBoot, setHotelNameBoot] = useState('Aurelia HMS');
+  const [hotelLogoBoot, setHotelLogoBoot] = useState('');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<HotelSettings | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -92,12 +95,15 @@ export default function App() {
   const [guestFocusId, setGuestFocusId] = useState<number | null>(null);
   const [reservationFocusId, setReservationFocusId] = useState<number | null>(null);
   const [receptionCheckInResId, setReceptionCheckInResId] = useState<number | null>(null);
+  const [userFocusEmployeeId, setUserFocusEmployeeId] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const [pwModal, setPwModal] = useState(false);
-  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '' });
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileInitialTab, setProfileInitialTab] = useState<ProfileModalTab>('personal');
 
   const notify = (type: 'success' | 'error', text: string) => {
     const id = Date.now() + Math.random();
@@ -116,9 +122,10 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await apiFetch<{ needsSetup: boolean; hotelName: string }>('/api/auth/status');
+        const res = await apiFetch<{ needsSetup: boolean; hotelName: string; logoUrl?: string }>('/api/auth/status');
         setNeedsSetup(res.needsSetup);
         setHotelNameBoot(res.hotelName);
+        setHotelLogoBoot(res.logoUrl || '');
         if (!res.needsSetup) {
           try {
             const me = await apiFetch<{ user: AuthUser }>('/api/auth/me');
@@ -143,6 +150,7 @@ export default function App() {
         apiFetch<{ notifications: NotificationItem[] }>('/api/notifications'),
       ]);
       setSettings(sRes.settings);
+      setHotelLogoBoot(sanitizeImageUrl(sRes.settings.logo_url));
       setNotifications(nRes.notifications);
     } catch (e) {
       notify('error', e instanceof Error ? e.message : 'Erro ao carregar configurações.');
@@ -165,22 +173,10 @@ export default function App() {
     setActiveModule('dashboard');
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await apiFetch<{ message: string; token?: string }>('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify(pwForm),
-      });
-      if (res.token) {
-        setAuthToken(res.token);
-      }
-      notify('success', 'Palavra-passe atualizada com sucesso.');
-      setPwModal(false);
-      setPwForm({ currentPassword: '', newPassword: '' });
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Erro ao alterar palavra-passe.');
-    }
+  const openProfileModal = (initialTab: ProfileModalTab = 'personal') => {
+    setProfileInitialTab(initialTab);
+    setProfileModalOpen(true);
+    setMobileMenuOpen(false);
   };
 
   if (bootLoading) {
@@ -196,6 +192,7 @@ export default function App() {
       <AuthScreen
         needsSetup={needsSetup}
         hotelName={hotelNameBoot}
+        logoUrl={hotelLogoBoot}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
         onAuthenticated={handleAuthenticated}
@@ -277,6 +274,9 @@ export default function App() {
       if (target.id !== 'reception') {
         setReceptionCheckInResId(null);
       }
+      if (target.id !== 'users') {
+        setUserFocusEmployeeId(null);
+      }
       setActiveModule(target.id);
       setMobileMenuOpen(false);
       apiFetch<{ notifications: NotificationItem[] }>('/api/notifications')
@@ -314,7 +314,15 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const openUsersForEmployee = (employeeId: number) => {
+    setUserFocusEmployeeId(employeeId);
+    setActiveModule('users');
+    setMobileMenuOpen(false);
+  };
+
   const currentNav = allNavItems.find((n) => n.id === activeModule);
+  const hotelLogoUrl = sanitizeImageUrl(settings.logo_url);
+  const hotelInitial = settings.hotel_name.trim().charAt(0).toUpperCase() || 'A';
   const userAvatarUrl = sanitizeImageUrl(user.avatar_url);
   const userInitials = user.full_name
     .split(' ')
@@ -324,7 +332,7 @@ export default function App() {
     .join('') || 'U';
 
   return (
-    <div className="min-h-screen flex bg-[#F7F7F5] dark:bg-[#060B14] text-slate-900 dark:text-slate-100 print-reset">
+    <div className="min-h-screen flex bg-[#EEF3F9] dark:bg-[#060B14] text-slate-900 dark:text-slate-100 print-reset">
       {/* Mobile Sidebar Overlay */}
       {mobileMenuOpen && (
         <div
@@ -335,15 +343,24 @@ export default function App() {
 
       {/* Refined Midnight Navy Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-64 bg-[#0A1628] text-slate-300 flex flex-col border-r border-white/[0.06] transition-transform duration-200 no-print ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen bg-[#0A1628] text-slate-300 flex flex-col border-r border-white/[0.06] transition-all duration-200 no-print overflow-hidden ${
+          mobileMenuOpen ? 'translate-x-0 w-64' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarCollapsed ? 'lg:w-0 lg:border-r-0' : 'lg:w-64'}`}
       >
         {/* Hotel Wordmark */}
         <div className="h-16 px-5 flex items-center justify-between border-b border-white/[0.07] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg border border-[#D1AC66]/45 bg-[#102038] flex items-center justify-center shrink-0">
-              <span className="font-display text-base font-semibold text-[#D1AC66]">A</span>
+            <div className="w-9 h-9 rounded-lg border border-[#D1AC66]/45 bg-[#102038] flex items-center justify-center shrink-0 overflow-hidden">
+              <StorageImage
+                src={hotelLogoUrl}
+                alt={settings.hotel_name}
+                className="w-full h-full object-contain p-0.5 bg-white/95"
+                fallback={
+                  <span className="font-display text-base font-semibold text-[#D1AC66]">
+                    {hotelInitial}
+                  </span>
+                }
+              />
             </div>
             <div className="min-w-0">
               <span className="font-display font-semibold text-[17px] tracking-wide text-white truncate block leading-tight">
@@ -414,8 +431,13 @@ export default function App() {
         </nav>
 
         {/* User Footer */}
-        <div className="p-4 border-t border-white/[0.07] flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="p-3 border-t border-white/[0.07] flex items-center justify-between gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => openProfileModal('personal')}
+            className="flex items-center gap-2.5 min-w-0 flex-1 p-1.5 rounded-lg text-left hover:bg-white/[0.06] transition-colors group"
+            title="Editar o Meu Perfil"
+          >
             <StorageImage
               src={userAvatarUrl}
               alt={user.full_name}
@@ -430,15 +452,18 @@ export default function App() {
                 </div>
               }
             />
-            <div className="min-w-0">
-              <p className="font-medium text-white truncate text-xs">{user.full_name}</p>
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-white truncate text-xs group-hover:text-[#D1AC66] transition-colors">
+                {user.full_name}
+              </p>
               <p className="text-[11px] text-slate-400 truncate">{user.role}</p>
             </div>
-          </div>
+            <UserCog className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#D1AC66] shrink-0 transition-colors" />
+          </button>
           <button
             type="button"
             onClick={handleLogout}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
             title="Terminar Sessão"
           >
             <LogOut className="w-4 h-4" />
@@ -449,68 +474,135 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col print-reset">
         {/* Clean Architectural Top Bar */}
-        <header className="sticky top-0 z-30 h-15 px-4 sm:px-8 bg-[#F7F7F5]/90 dark:bg-[#060B14]/90 backdrop-blur-md border-b border-slate-200/75 dark:border-white/[0.07] flex items-center justify-between gap-4 no-print">
+        <header className="sticky top-0 z-30 h-15 px-4 sm:px-8 bg-[#EEF3F9]/85 dark:bg-[#060B14]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-white/[0.07] flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-white/[0.06]"
-              aria-label="Abrir menu"
+              onClick={() => {
+                if (window.innerWidth < 1024) {
+                  setMobileMenuOpen((v) => !v);
+                } else {
+                  setSidebarCollapsed((v) => !v);
+                }
+              }}
+              className="w-9 h-9 rounded-xl bg-white/90 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.1] shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-white/[0.1] transition-colors shrink-0"
+              aria-label="Alternar menu lateral"
+              title="Alternar menu lateral"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              <span className="hidden sm:inline text-slate-400 dark:text-slate-500 truncate">
-                {settings.hotel_name}
-              </span>
-              <span className="hidden sm:inline text-slate-300 dark:text-slate-700">/</span>
-              <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white truncate">
-                {currentNav?.label}
-              </h1>
+            <div className="flex items-center gap-2.5 text-sm min-w-0">
+              {hotelLogoUrl && (
+                <StorageImage
+                  src={hotelLogoUrl}
+                  alt={settings.hotel_name}
+                  className="w-8 h-8 rounded-lg border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0C1424] object-contain p-0.5 shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+                  fallback={null}
+                />
+              )}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="hidden sm:inline text-slate-500 dark:text-slate-400 font-medium truncate">
+                  {activeModule === 'dashboard' ? 'Dashboard' : settings.hotel_name}
+                </span>
+                <ChevronRight className="hidden sm:inline w-3.5 h-3.5 text-slate-400 dark:text-slate-600 shrink-0" />
+                <h1 className="font-semibold text-slate-900 dark:text-white truncate text-sm sm:text-[15px]">
+                  {currentNav?.label}
+                </h1>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => navigateTo('notifications')}
-              className="relative p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-white/[0.06] transition-colors"
+              className="relative p-2 rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-white/[0.06] transition-colors"
               title="Notificações e Alertas"
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-[18px] h-[18px]" />
               {notifications.length > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#B3883F] dark:bg-[#D1AC66]" />
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                  {notifications.length > 9 ? '9+' : notifications.length}
+                </span>
               )}
             </button>
 
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
-              className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-white/[0.06] transition-colors"
               title="Alternar Modo Claro / Escuro"
             >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setPwModal(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Alterar Senha
+              {darkMode ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
             </button>
 
             {canSettings && (
               <button
                 type="button"
                 onClick={() => navigateTo('settings')}
-                className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-white/[0.06] transition-colors"
+                className="p-2 rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-white/[0.06] transition-colors"
                 title="Configurações"
               >
-                <Settings className="w-4 h-4" />
+                <Settings className="w-[18px] h-[18px]" />
               </button>
             )}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setUserMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full bg-white/90 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.1] shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:bg-white dark:hover:bg-white/[0.1] transition-colors"
+                title={user.full_name}
+              >
+                <StorageImage
+                  src={userAvatarUrl}
+                  alt={user.full_name}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover"
+                  fallback={
+                    <span className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-[#102038] text-indigo-900 dark:text-[#D1AC66] flex items-center justify-center text-[11px] font-bold">
+                      {userInitials}
+                    </span>
+                  }
+                />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              </button>
+
+              {userMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
+                  <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-[#0C1424] border border-slate-200/85 dark:border-white/[0.1] shadow-xl py-2 z-50">
+                    <div className="px-4 py-2 border-b border-slate-100 dark:border-white/[0.07]">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{user.full_name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.role}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        openProfileModal('personal');
+                      }}
+                      className="w-full px-4 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.05] flex items-center gap-2.5"
+                    >
+                      <UserCog className="w-3.5 h-3.5 text-slate-400" />
+                      Meu Perfil
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-white/[0.07]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        handleLogout();
+                      }}
+                      className="w-full px-4 py-2 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50/70 dark:hover:bg-red-500/10 flex items-center gap-2.5"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Terminar Sessão
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
@@ -519,7 +611,9 @@ export default function App() {
           className={`flex-1 w-full mx-auto print-reset ${
             activeModule === 'registration'
               ? 'px-4 sm:px-6 lg:px-8 py-5'
-              : 'px-4 sm:px-8 py-6 lg:py-8 max-w-[1440px]'
+              : activeModule === 'dashboard'
+                ? 'px-4 sm:px-8 pt-4 pb-8 max-w-[1440px]'
+                : 'px-4 sm:px-8 py-6 lg:py-8 max-w-[1440px]'
           }`}
         >
           <Suspense
@@ -606,6 +700,7 @@ export default function App() {
                 canEdit={canEdit}
                 canFinance={canFinance}
                 canUsers={canUsers}
+                onOpenUserAccess={canUsers ? openUsersForEmployee : undefined}
                 onNotify={notify}
               />
             )}
@@ -622,55 +717,38 @@ export default function App() {
               <ReportsModule settings={settings} onNotify={notify} />
             )}
             {activeModule === 'notifications' && <NotificationsCenter onNavigate={navigateTo} />}
-            {activeModule === 'users' && canUsers && <UsersModule onNotify={notify} />}
+            {activeModule === 'users' && canUsers && (
+              <UsersModule
+                currentUserId={user.id}
+                initialEmployeeId={userFocusEmployeeId}
+                onCurrentUserUpdated={setUser}
+                onEmployeeActionConsumed={() => setUserFocusEmployeeId(null)}
+                onNotify={notify}
+              />
+            )}
             {activeModule === 'settings' && canSettings && (
-              <SettingsModule settings={settings} onUpdated={setSettings} onNotify={notify} />
+              <SettingsModule
+                settings={settings}
+                onUpdated={(updated) => {
+                  setSettings(updated);
+                  setHotelNameBoot(updated.hotel_name);
+                  setHotelLogoBoot(sanitizeImageUrl(updated.logo_url));
+                }}
+                onNotify={notify}
+              />
             )}
           </Suspense>
         </main>
       </div>
 
-      {/* Change Password Modal */}
-      <Modal
-        open={pwModal}
-        onClose={() => setPwModal(false)}
-        title="Alterar Palavra-passe"
-        size="sm"
-        footer={
-          <>
-            <button type="button" onClick={() => setPwModal(false)} className="hms-btn-secondary">
-              Cancelar
-            </button>
-            <button type="submit" form="pw-form" className="hms-btn-primary">
-              Atualizar Senha
-            </button>
-          </>
-        }
-      >
-        <form id="pw-form" onSubmit={handleChangePassword} className="space-y-4">
-          <div>
-            <label className="hms-label">Palavra-passe Atual</label>
-            <input
-              type="password"
-              required
-              value={pwForm.currentPassword}
-              onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
-              className="hms-input"
-            />
-          </div>
-          <div>
-            <label className="hms-label">Nova Palavra-passe (mín. 6 caracteres)</label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={pwForm.newPassword}
-              onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
-              className="hms-input"
-            />
-          </div>
-        </form>
-      </Modal>
+      <UserProfileModal
+        open={profileModalOpen}
+        initialTab={profileInitialTab}
+        user={user}
+        onClose={() => setProfileModalOpen(false)}
+        onUpdated={setUser}
+        onNotify={notify}
+      />
 
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
     </div>

@@ -11,14 +11,16 @@ interface StorageImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElemen
  * Renders public URLs, legacy Base64 images, or private storage references (`storage://private/...`).
  * Private references are resolved dynamically through authenticated signed-URL requests.
  */
-export const StorageImage: React.FC<StorageImageProps> = ({ src, fallback = null, alt = '', ...imgProps }) => {
+export const StorageImage: React.FC<StorageImageProps> = ({ src, fallback = null, alt = '', onError, ...imgProps }) => {
   const sanitized = sanitizeImageUrl(src);
   const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
     sanitized && !isManagedStorageRef(sanitized) ? sanitized : '',
   );
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
+    setFailed(false);
     if (!sanitized) {
       setResolvedUrl('');
       return;
@@ -41,9 +43,19 @@ export const StorageImage: React.FC<StorageImageProps> = ({ src, fallback = null
     };
   }, [sanitized]);
 
-  if (!resolvedUrl) {
+  if (!resolvedUrl || failed) {
     return <>{fallback}</>;
   }
 
-  return <img src={resolvedUrl} alt={alt} {...imgProps} />;
+  return (
+    <img
+      src={resolvedUrl}
+      alt={alt}
+      onError={(e) => {
+        setFailed(true);
+        onError?.(e);
+      }}
+      {...imgProps}
+    />
+  );
 };

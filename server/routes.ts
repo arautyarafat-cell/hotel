@@ -119,12 +119,18 @@ export function registerCoreRoutes(app: Express): void {
     '/api/auth/status',
     asyncHandler(async (_req, res) => {
       const countRow = await db.get<{ c: number }>(`SELECT COUNT(*) as c FROM users`);
-      const settings = await db.get<{ hotel_name: string; currency: string; timezone: string }>(
-        `SELECT hotel_name, currency, timezone FROM hotel_settings WHERE id = 1`,
+      const settings = await db.get<{ hotel_name: string; logo_url: string | null; currency: string; timezone: string }>(
+        `SELECT hotel_name, logo_url, currency, timezone FROM hotel_settings WHERE id = 1`,
       );
+      const rawLogo = typeof settings?.logo_url === 'string' ? settings.logo_url.trim() : '';
+      const publicLogo =
+        rawLogo && !rawLogo.startsWith('storage://private/')
+          ? sanitizeImageDataOrUrl(rawLogo, '')
+          : '';
       res.json({
         needsSetup: (countRow?.c ?? 0) === 0,
         hotelName: settings?.hotel_name || 'Aurelia HMS',
+        logoUrl: publicLogo,
         currency: settings?.currency || 'AOA',
         timezone: settings?.timezone || 'Africa/Luanda',
       });
@@ -210,6 +216,131 @@ export function registerCoreRoutes(app: Express): void {
   app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
     res.json({ user: req.authUser });
   });
+
+  app.put(
+    '/api/auth/profile',
+    requireAuth,
+    asyncHandler(async (req: AuthRequest, res) => {
+      const b = req.body as Record<string, unknown>;
+      const fullName = typeof b.full_name === 'string' ? b.full_name.trim() : '';
+      const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
+      if (!fullName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Informe um nome completo e um e-mail válido.' });
+        return;
+      }
+
+      const birthDate = typeof b.birth_date === 'string' ? b.birth_date.trim() : '';
+      if (birthDate && !isIsoDateString(birthDate)) {
+        res.status(400).json({ error: 'Data de nascimento inválida (use o formato AAAA-MM-DD).' });
+        return;
+      }
+
+      const duplicate = await db.get<{ id: number }>(
+        `SELECT id FROM users WHERE lower(email) = $1 AND id <> $2`,
+        [email, req.authUser!.id],
+      );
+      if (duplicate) {
+        res.status(409).json({ error: 'Já existe outra conta de utilizador registada com este e-mail.' });
+        return;
+      }
+
+      const avatarUrl = sanitizeImageDataOrUrl(typeof b.avatar_url === 'string' ? b.avatar_url : '');
+      const phone = typeof b.phone === 'string' ? b.phone.trim() : '';
+      const altPhone = typeof b.alt_phone === 'string' ? b.alt_phone.trim() : '';
+      const gender = typeof b.gender === 'string' ? b.gender.trim() : '';
+      const nationality = typeof b.nationality === 'string' && b.nationality.trim() ? b.nationality.trim() : 'Angolana';
+      const docType = typeof b.doc_type === 'string' && b.doc_type.trim() ? b.doc_type.trim() : 'BI';
+      const docNumber = typeof b.doc_number === 'string' ? b.doc_number.trim() : '';
+      const nif = typeof b.nif === 'string' ? b.nif.trim() : '';
+      const address = typeof b.address === 'string' ? b.address.trim() : '';
+      const city = typeof b.city === 'string' && b.city.trim() ? b.city.trim() : 'Luanda';
+      const department = typeof b.department === 'string' ? b.department.trim() : '';
+      const jobTitle = typeof b.job_title === 'string' ? b.job_title.trim() : '';
+      const emergencyName = typeof b.emergency_contact_name === 'string' ? b.emergency_contact_name.trim() : '';
+      const emergencyPhone = typeof b.emergency_contact_phone === 'string' ? b.emergency_contact_phone.trim() : '';
+      const bio = typeof b.bio === 'string' ? b.bio.trim() : '';
+      const nowIso = new Date().toISOString();
+
+      await withTransaction(async (tx) => {
+        const updated = await tx.get<{ employee_id: number | null }>(
+          `UPDATE users SET
+            full_name = $1, email = $2, avatar_url = $3, phone = $4, alt_phone = $5,
+            birth_date = $6, gender = $7, nationality = $8, doc_type = $9, doc_number = $10,
+            nif = $11, address = $12, city = $13, department = $14, job_title = $15,
+            emergency_contact_name = $16, emergency_contact_phone = $17, bio = $18, updated_at = $19
+           WHERE id = $20
+           RETURNING employee_id`,
+          [
+            fullName,
+            email,
+            avatarUrl,
+            phone,
+            altPhone,
+            birthDate,
+            gender,
+            nationality,
+            docType,
+            docNumber,
+            nif,
+            address,
+            city,
+            department,
+            jobTitle,
+            emergencyName,
+            emergencyPhone,
+            bio,
+            nowIso,
+            req.authUser!.id,
+          ],
+        );
+
+        if (updated?.employee_id) {
+          await tx.run(
+            `UPDATE employees SET
+              full_name = $1,
+              email = $2,
+              photo_url = $3,
+              phone = CASE WHEN $4 <> '' THEN $4 ELSE phone END,
+              alt_phone = $5,
+              birth_date = $6,
+              gender = $7,
+              nationality = $8,
+              doc_type = $9,
+              doc_number = $10,
+              nif = $11,
+              address = $12,
+              city = $13,
+              emergency_contact_name = $14,
+              emergency_contact_phone = $15
+             WHERE id = $16`,
+            [
+              fullName,
+              email,
+              avatarUrl,
+              phone,
+              altPhone,
+              birthDate,
+              gender,
+              nationality,
+              docType,
+              docNumber,
+              nif,
+              address,
+              city,
+              emergencyName,
+              emergencyPhone,
+              updated.employee_id,
+            ],
+          );
+        }
+      });
+
+      invalidateUserCache(req.authUser!.id);
+      const user = (await getDbUserById(req.authUser!.id))!;
+      await logAudit(user, 'Editar Perfil', 'Perfil', user.id, `Perfil atualizado por ${user.full_name} (${user.email})`);
+      res.json({ user });
+    }),
+  );
 
   app.post(
     '/api/auth/recover-request',
@@ -504,6 +635,7 @@ export function registerCoreRoutes(app: Express): void {
     requireAuth,
     asyncHandler(async (req: AuthRequest, res) => {
       const today = luandaToday();
+      const yesterday = new Date(new Date(`${today}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
       const monthPrefix = today.slice(0, 7);
       const yearPrefix = today.slice(0, 4);
 
@@ -532,6 +664,7 @@ export function registerCoreRoutes(app: Express): void {
         resCounts,
         finTotals,
         activeStayRates,
+        guestStats,
         monthlyFinRows,
         windowReservations,
         categoryPerformance,
@@ -542,17 +675,25 @@ export function registerCoreRoutes(app: Express): void {
         db.all<{ status: string; price_per_night: number }>(`SELECT status, price_per_night FROM rooms`),
         db.get<{
           today_check_ins: number;
+          yesterday_check_ins: number;
           today_check_outs: number;
+          yesterday_check_outs: number;
           future_reservations: number;
           cancelled_reservations: number;
+          today_cancelled: number;
+          yesterday_cancelled: number;
         }>(
           `SELECT
              COUNT(*) FILTER (WHERE check_in_date = $1 AND status NOT IN ('Cancelada', 'No-show')) as today_check_ins,
+             COUNT(*) FILTER (WHERE check_in_date = $2 AND status NOT IN ('Cancelada', 'No-show')) as yesterday_check_ins,
              COUNT(*) FILTER (WHERE check_out_date = $1 AND status IN ('Em hospedagem','Concluída')) as today_check_outs,
+             COUNT(*) FILTER (WHERE check_out_date = $2 AND status IN ('Em hospedagem','Concluída')) as yesterday_check_outs,
              COUNT(*) FILTER (WHERE check_in_date > $1 AND status IN ('Pendente','Confirmada')) as future_reservations,
-             COUNT(*) FILTER (WHERE status = 'Cancelada') as cancelled_reservations
+             COUNT(*) FILTER (WHERE status = 'Cancelada') as cancelled_reservations,
+             COUNT(*) FILTER (WHERE status = 'Cancelada' AND substr(COALESCE(updated_at, created_at), 1, 10) = $1) as today_cancelled,
+             COUNT(*) FILTER (WHERE status = 'Cancelada' AND substr(COALESCE(updated_at, created_at), 1, 10) = $2) as yesterday_cancelled
            FROM reservations`,
-          [today],
+          [today, yesterday],
         ),
         db.get<{
           daily_revenue: number;
@@ -568,7 +709,14 @@ export function registerCoreRoutes(app: Express): void {
            FROM financial_transactions`,
           [today, monthPrefix, yearPrefix],
         ),
-        db.all<{ nightly_rate: number }>(`SELECT nightly_rate FROM stays WHERE status = 'Ativa'`),
+        db.all<{ nightly_rate: number; adults: number; children: number }>(
+          `SELECT nightly_rate, adults, children FROM stays WHERE status = 'Ativa'`,
+        ),
+        db.get<{ total_guests: number; active_stay_guests: number }>(
+          `SELECT
+             (SELECT COUNT(*) FROM guests) as total_guests,
+             (SELECT COUNT(DISTINCT sg.guest_id) FROM stay_guests sg JOIN stays s ON s.id = sg.stay_id WHERE s.status = 'Ativa') as active_stay_guests`,
+        ),
         db.all<{ ym: string; type: string; total: number }>(
           `SELECT substr(COALESCE(paid_date, due_date), 1, 7) as ym, type, COALESCE(SUM(amount), 0) as total
            FROM financial_transactions
@@ -607,15 +755,28 @@ export function registerCoreRoutes(app: Express): void {
       const occupancyRate = totalRooms > 0 ? Number(((occupiedRooms / totalRooms) * 100).toFixed(1)) : 0;
 
       const todayCheckIns = resCounts?.today_check_ins ?? 0;
+      const yesterdayCheckIns = resCounts?.yesterday_check_ins ?? 0;
       const todayCheckOuts = resCounts?.today_check_outs ?? 0;
+      const yesterdayCheckOuts = resCounts?.yesterday_check_outs ?? 0;
       const futureReservations = resCounts?.future_reservations ?? 0;
       const cancelledReservations = resCounts?.cancelled_reservations ?? 0;
+      const todayCancelled = resCounts?.today_cancelled ?? 0;
+      const yesterdayCancelled = resCounts?.yesterday_cancelled ?? 0;
+
+      const calcDeltaPct = (curr: number, prev: number) => {
+        if (prev === 0) return curr > 0 ? 100 : 0;
+        return Number((((curr - prev) / prev) * 100).toFixed(1));
+      };
 
       const dailyRevenue = finTotals?.daily_revenue ?? 0;
       const monthlyRevenue = finTotals?.monthly_revenue ?? 0;
       const annualRevenue = finTotals?.annual_revenue ?? 0;
       const totalExpenses = finTotals?.total_expenses ?? 0;
       const netProfit = annualRevenue - totalExpenses;
+
+      const stayHeadcount = activeStayRates.reduce((acc, s) => acc + (Number(s.adults) || 0) + (Number(s.children) || 0), 0);
+      const activeGuests = Math.max(stayHeadcount, guestStats?.active_stay_guests ?? 0);
+      const totalGuests = guestStats?.total_guests ?? 0;
 
       const adr =
         activeStayRates.length > 0
@@ -663,6 +824,16 @@ export function registerCoreRoutes(app: Express): void {
         };
       });
 
+      const currMonth = monthlySeries[monthlySeries.length - 1];
+      const prevMonth = monthlySeries[monthlySeries.length - 2];
+      const newReservations = currMonth?.bookings ?? 0;
+      const newReservationsDelta = calcDeltaPct(newReservations, prevMonth?.bookings ?? 0);
+      const occupancyDelta = prevMonth ? Number((occupancyRate - prevMonth.occupancy).toFixed(1)) : 0;
+      const currMonthNet = (currMonth?.revenue ?? 0) - (currMonth?.expenses ?? 0);
+      const prevMonthNet = (prevMonth?.revenue ?? 0) - (prevMonth?.expenses ?? 0);
+      const netProfitDelta = calcDeltaPct(currMonthNet, prevMonthNet);
+      const activeGuestsDelta = calcDeltaPct(todayCheckIns, yesterdayCheckIns);
+
       res.json({
         kpis: {
           totalRooms,
@@ -672,15 +843,26 @@ export function registerCoreRoutes(app: Express): void {
           maintenanceRooms,
           cleaningRooms,
           occupancyRate,
+          occupancyDelta,
+          newReservations,
+          newReservationsDelta,
+          activeGuests,
+          activeGuestsDelta,
+          totalGuests,
           todayCheckIns,
+          todayCheckInsDelta: calcDeltaPct(todayCheckIns, yesterdayCheckIns),
           todayCheckOuts,
+          todayCheckOutsDelta: calcDeltaPct(todayCheckOuts, yesterdayCheckOuts),
           futureReservations,
+          futureReservationsDelta: calcDeltaPct(newReservations, prevMonth?.bookings ?? 0),
           cancelledReservations,
+          cancelledReservationsDelta: calcDeltaPct(todayCancelled, yesterdayCancelled),
           dailyRevenue,
           monthlyRevenue,
           annualRevenue,
           totalExpenses,
           netProfit,
+          netProfitDelta,
           revpar,
           adr,
         },

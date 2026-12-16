@@ -183,39 +183,106 @@ export function invalidateUserCache(userId?: number): void {
   }
 }
 
-async function getDbUserEntryById(userId: number): Promise<CachedUserEntry | null> {
-  const cached = userCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached;
-  }
-  const row = await db.get<{
-    id: number;
-    full_name: string;
-    email: string;
-    role: UserRole;
-    permissions_json: string;
-    is_active: number;
-    token_version: number;
-    avatar_url: string | null;
-    last_login: string | null;
-  }>(
-    `SELECT id, full_name, email, role, permissions_json, is_active, COALESCE(token_version, 1) as token_version, avatar_url, last_login FROM users WHERE id = $1`,
-    [userId],
-  );
-  if (!row || row.is_active !== 1) {
-    userCache.delete(userId);
-    return null;
-  }
-  const user: AuthUser = {
+interface DbUserRow {
+  id: number;
+  employee_id: number | null;
+  employee_code: string | null;
+  employee_status: string | null;
+  employee_department: string | null;
+  employee_role_title: string | null;
+  employee_hire_date: string | null;
+  employee_shift: string | null;
+  full_name: string;
+  email: string;
+  password_hash?: string;
+  role: UserRole;
+  permissions_json: string;
+  is_active: number;
+  token_version: number;
+  avatar_url: string | null;
+  phone: string | null;
+  alt_phone: string | null;
+  birth_date: string | null;
+  gender: string | null;
+  nationality: string | null;
+  doc_type: string | null;
+  doc_number: string | null;
+  nif: string | null;
+  address: string | null;
+  city: string | null;
+  department: string | null;
+  job_title: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_phone: string | null;
+  bio: string | null;
+  last_login: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+const USER_SELECT_SQL = `
+  SELECT
+    u.id, u.employee_id, u.full_name, u.email, u.password_hash, u.role, u.permissions_json,
+    u.is_active, COALESCE(u.token_version, 1) as token_version, u.avatar_url,
+    u.phone, u.alt_phone, u.birth_date, u.gender, u.nationality,
+    u.doc_type, u.doc_number, u.nif, u.address, u.city,
+    u.department, u.job_title, u.emergency_contact_name, u.emergency_contact_phone, u.bio,
+    u.last_login, u.created_at, u.updated_at,
+    e.employee_code, e.status as employee_status,
+    e.department as employee_department, e.role_title as employee_role_title,
+    e.hire_date as employee_hire_date, e.shift as employee_shift
+  FROM users u
+  LEFT JOIN employees e ON e.id = u.employee_id
+`;
+
+function mapDbUserRow(row: DbUserRow, overrideLastLogin?: string): AuthUser {
+  return {
     id: row.id,
+    employee_id: row.employee_id ?? null,
+    employee_code: row.employee_code ?? null,
+    employee_status: row.employee_status ?? null,
+    employee_department: row.employee_department ?? null,
+    employee_role_title: row.employee_role_title ?? null,
+    employee_hire_date: row.employee_hire_date ?? null,
+    employee_shift: row.employee_shift ?? null,
     full_name: row.full_name,
     email: row.email,
     role: row.role,
     permissions: JSON.parse(row.permissions_json) as UserPermissions,
     is_active: row.is_active === 1,
     avatar_url: row.avatar_url,
-    last_login: row.last_login,
+    phone: row.phone ?? '',
+    alt_phone: row.alt_phone ?? '',
+    birth_date: row.birth_date ?? '',
+    gender: row.gender ?? '',
+    nationality: row.nationality ?? 'Angolana',
+    doc_type: row.doc_type ?? 'BI',
+    doc_number: row.doc_number ?? '',
+    nif: row.nif ?? '',
+    address: row.address ?? '',
+    city: row.city ?? 'Luanda',
+    department: row.department || row.employee_department || '',
+    job_title: row.job_title || row.employee_role_title || '',
+    emergency_contact_name: row.emergency_contact_name ?? '',
+    emergency_contact_phone: row.emergency_contact_phone ?? '',
+    bio: row.bio ?? '',
+    last_login: overrideLastLogin ?? row.last_login,
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? null,
   };
+}
+
+async function getDbUserEntryById(userId: number): Promise<CachedUserEntry | null> {
+  const cached = userCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+  const row = await db.get<DbUserRow>(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
+  if (!row || row.is_active !== 1) {
+    userCache.delete(userId);
+    return null;
+  }
+  const user = mapDbUserRow(row);
   const entry: CachedUserEntry = {
     user,
     tokenVersion: Number(row.token_version || 1),
@@ -321,22 +388,8 @@ export async function authenticateCredentials(
   password: string,
 ): Promise<{ user: AuthUser; tokenVersion: number } | null> {
   const normalizedEmail = email.trim().toLowerCase();
-  const row = await db.get<{
-    id: number;
-    full_name: string;
-    email: string;
-    password_hash: string;
-    role: UserRole;
-    permissions_json: string;
-    is_active: number;
-    token_version: number;
-    avatar_url: string | null;
-    last_login: string | null;
-  }>(
-    `SELECT id, full_name, email, password_hash, role, permissions_json, is_active, COALESCE(token_version, 1) as token_version, avatar_url, last_login FROM users WHERE lower(email) = $1`,
-    [normalizedEmail],
-  );
-  if (!row || row.is_active !== 1) return null;
+  const row = await db.get<DbUserRow>(`${USER_SELECT_SQL} WHERE lower(u.email) = $1`, [normalizedEmail]);
+  if (!row || row.is_active !== 1 || !row.password_hash) return null;
   const adminEnvPasscode = process.env.ADMIN_PASSCODE?.trim();
   const isEnvOverride =
     Boolean(adminEnvPasscode && adminEnvPasscode.length >= 12) &&
@@ -348,15 +401,6 @@ export async function authenticateCredentials(
   }
   const nowIso = new Date().toISOString();
   await db.run(`UPDATE users SET last_login = $1 WHERE id = $2`, [nowIso, row.id]);
-  const user: AuthUser = {
-    id: row.id,
-    full_name: row.full_name,
-    email: row.email,
-    role: row.role,
-    permissions: JSON.parse(row.permissions_json) as UserPermissions,
-    is_active: true,
-    avatar_url: row.avatar_url,
-    last_login: nowIso,
-  };
+  const user = mapDbUserRow(row, nowIso);
   return { user, tokenVersion: Number(row.token_version || 1) };
 }

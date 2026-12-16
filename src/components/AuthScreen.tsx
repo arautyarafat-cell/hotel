@@ -14,11 +14,14 @@ import {
   User,
 } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
+import { sanitizeImageUrl } from '../lib/format';
 import type { AuthUser } from '../types/hms';
+import { StorageImage } from './ui/StorageImage';
 
 interface AuthScreenProps {
   needsSetup: boolean;
   hotelName: string;
+  logoUrl?: string;
   darkMode: boolean;
   onToggleDark: () => void;
   onAuthenticated: (user: AuthUser) => void;
@@ -48,6 +51,7 @@ const inputClass =
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   needsSetup,
   hotelName,
+  logoUrl,
   darkMode,
   onToggleDark,
   onAuthenticated,
@@ -185,11 +189,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           {/* Monogram & Property Name */}
           <div className="relative z-10 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl border border-[#D1AC66]/55 bg-[#0A1628]/70 backdrop-blur-md flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#D1AC66]" fill="none" stroke="currentColor" strokeWidth="1.6">
-                <path d="M12 3L4 20h3.2l1.7-3.8h6.2L16.8 20H20L12 3z" />
-                <path d="M9.9 13.5L12 8.7l2.1 4.8H9.9z" />
-              </svg>
+            <div className="w-10 h-10 rounded-xl border border-[#D1AC66]/55 bg-[#0A1628]/70 backdrop-blur-md flex items-center justify-center shrink-0 overflow-hidden">
+              <StorageImage
+                src={sanitizeImageUrl(logoUrl)}
+                alt={hotelName}
+                className="w-full h-full object-contain p-1 bg-white/95"
+                fallback={
+                  <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#D1AC66]" fill="none" stroke="currentColor" strokeWidth="1.6">
+                    <path d="M12 3L4 20h3.2l1.7-3.8h6.2L16.8 20H20L12 3z" />
+                    <path d="M9.9 13.5L12 8.7l2.1 4.8H9.9z" />
+                  </svg>
+                }
+              />
             </div>
             <div className="min-w-0">
               <span className="font-display text-base font-semibold tracking-tight text-white block truncate">

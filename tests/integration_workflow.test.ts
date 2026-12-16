@@ -48,6 +48,8 @@ test('Full integration workflow: Guests, Reservations, Stays, Registration Cards
   const createdCardIds: number[] = [];
   const createdInvoiceIds: number[] = [];
   const createdMaintIds: number[] = [];
+  const createdEmployeeIds: number[] = [];
+  const createdUserIds: number[] = [];
   let testUserId: number | null = null;
 
   const uniqueSuffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
@@ -127,6 +129,13 @@ test('Full integration workflow: Guests, Reservations, Stays, Registration Cards
     }
     if (createdGuestIds.length > 0) {
       await db.run(`DELETE FROM guests WHERE id = ANY($1::int[])`, [createdGuestIds]);
+    }
+    if (createdUserIds.length > 0) {
+      await db.run(`DELETE FROM audit_logs WHERE user_id = ANY($1::int[])`, [createdUserIds]);
+      await db.run(`DELETE FROM users WHERE id = ANY($1::int[])`, [createdUserIds]);
+    }
+    if (createdEmployeeIds.length > 0) {
+      await db.run(`DELETE FROM employees WHERE id = ANY($1::int[])`, [createdEmployeeIds]);
     }
     if (testUserId) {
       await db.run(`DELETE FROM audit_logs WHERE user_id = $1`, [testUserId]);
@@ -416,4 +425,93 @@ test('Full integration workflow: Guests, Reservations, Stays, Registration Cards
   assert.equal(details2.data.reservations.length, 1);
   assert.equal(details2.data.stays.length, 2);
   assert.equal(details2.data.registration_cards.length, 2);
+
+  // 10. Edição completa do perfil do utilizador autenticado e relação Recursos Humanos <-> Utilizadores
+  const profileRes = await api<{ user: { full_name: string; phone: string; doc_number: string; nif: string; city: string; bio: string } }>(
+    '/api/auth/profile',
+    {
+      method: 'PUT',
+      body: {
+        full_name: 'Tester Integração Atualizado',
+        email: `tester.${uniqueSuffix}@aurelia.test`,
+        phone: '+244 923 000 111',
+        alt_phone: '+244 923 000 222',
+        birth_date: '1990-05-15',
+        gender: 'Masculino',
+        nationality: 'Angolana',
+        doc_type: 'BI',
+        doc_number: `BI-${uniqueSuffix}`,
+        nif: `NIF-${uniqueSuffix}`,
+        address: 'Rua da Missão, 10',
+        city: 'Luanda',
+        department: 'Administração',
+        job_title: 'Diretor de Testes',
+        emergency_contact_name: 'Contacto Emergência',
+        emergency_contact_phone: '+244 923 999 888',
+        bio: 'Perfil completo validado em teste.',
+        avatar_url: '',
+      },
+    },
+  );
+  assert.equal(profileRes.status, 200);
+  assert.equal(profileRes.data.user.full_name, 'Tester Integração Atualizado');
+  assert.equal(profileRes.data.user.phone, '+244 923 000 111');
+  assert.equal(profileRes.data.user.doc_number, `BI-${uniqueSuffix}`);
+  assert.equal(profileRes.data.user.bio, 'Perfil completo validado em teste.');
+
+  const empRes = await api<{ id: number; employee_code: string }>('/api/employees', {
+    method: 'POST',
+    body: {
+      full_name: `Colaborador RH ${uniqueSuffix}`,
+      role_title: 'Rececionista Sénior',
+      department: 'Receção',
+      phone: '+244 924 100 200',
+      email: `rh.${uniqueSuffix}@aurelia.test`,
+      salary: 220000,
+      shift: 'Manhã (06h-14h)',
+    },
+  });
+  assert.equal(empRes.status, 201);
+  createdEmployeeIds.push(empRes.data.id);
+
+  const usersBeforeLink = await api<{
+    users: Array<{ id: number }>;
+    unlinkedEmployees: Array<{ id: number; full_name: string }>;
+  }>('/api/users');
+  assert.equal(usersBeforeLink.status, 200);
+  assert.ok(usersBeforeLink.data.unlinkedEmployees.some((e) => e.id === empRes.data.id));
+
+  const linkedUserRes = await api<{ id: number }>('/api/users', {
+    method: 'POST',
+    body: {
+      employee_id: empRes.data.id,
+      full_name: `Colaborador RH ${uniqueSuffix}`,
+      email: `rh.${uniqueSuffix}@aurelia.test`,
+      password: 'UserPass#2026',
+      role: 'Rececionista',
+      is_active: true,
+    },
+  });
+  assert.equal(linkedUserRes.status, 201);
+  createdUserIds.push(linkedUserRes.data.id);
+
+  const usersAfterLink = await api<{
+    users: Array<{ id: number; employee_id: number | null; employee_code: string | null; role: string }>;
+    unlinkedEmployees: Array<{ id: number }>;
+  }>('/api/users');
+  assert.equal(usersAfterLink.status, 200);
+  assert.equal(usersAfterLink.data.unlinkedEmployees.some((e) => e.id === empRes.data.id), false);
+  const linkedRow = usersAfterLink.data.users.find((u) => u.id === linkedUserRes.data.id);
+  assert.ok(linkedRow);
+  assert.equal(linkedRow.employee_id, empRes.data.id);
+  assert.equal(linkedRow.role, 'Rececionista');
+
+  const empOverviewAfterLink = await api<{
+    employees: Array<{ id: number; user_id: number | null; user_role: string | null }>;
+  }>('/api/employees/overview');
+  assert.equal(empOverviewAfterLink.status, 200);
+  const empRow = empOverviewAfterLink.data.employees.find((e) => e.id === empRes.data.id);
+  assert.ok(empRow);
+  assert.equal(empRow.user_id, linkedUserRes.data.id);
+  assert.equal(empRow.user_role, 'Rececionista');
 });

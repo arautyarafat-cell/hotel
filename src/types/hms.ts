@@ -31,13 +31,62 @@ export interface UserPermissions {
 
 export interface AuthUser {
   id: number;
+  employee_id?: number | null;
+  employee_code?: string | null;
+  employee_status?: string | null;
+  employee_department?: string | null;
+  employee_role_title?: string | null;
+  employee_hire_date?: string | null;
+  employee_shift?: string | null;
   full_name: string;
   email: string;
   role: UserRole;
   permissions: UserPermissions;
   is_active: boolean;
   avatar_url?: string | null;
+  phone?: string;
+  alt_phone?: string;
+  birth_date?: string;
+  gender?: string;
+  nationality?: string;
+  doc_type?: string;
+  doc_number?: string;
+  nif?: string;
+  address?: string;
+  city?: string;
+  department?: string;
+  job_title?: string;
+  emergency_contact_name?: string;
+  emergency_contact_phone?: string;
+  bio?: string;
   last_login?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface UnlinkedEmployeeSummary {
+  id: number;
+  employee_code: string;
+  full_name: string;
+  photo_url?: string;
+  birth_date?: string;
+  gender?: string;
+  nationality?: string;
+  doc_type?: string;
+  doc_number?: string;
+  nif?: string;
+  role_title: string;
+  department: string;
+  phone: string;
+  alt_phone?: string;
+  email: string;
+  address?: string;
+  city?: string;
+  emergency_contact_name?: string;
+  emergency_contact_phone?: string;
+  shift: string;
+  hire_date: string;
+  status: Employee['status'];
 }
 
 export type RoomStatus =
@@ -374,6 +423,10 @@ export interface Employee {
   payment_preference?: string;
   documents?: EmployeeDocument[];
   notes: string;
+  user_id?: number | null;
+  user_role?: UserRole | null;
+  user_email?: string | null;
+  user_is_active?: boolean | null;
 }
 
 export interface AttendanceRecord {
@@ -501,15 +554,26 @@ export interface DashboardData {
     maintenanceRooms: number;
     cleaningRooms: number;
     occupancyRate: number;
+    occupancyDelta?: number;
+    newReservations?: number;
+    newReservationsDelta?: number;
+    activeGuests?: number;
+    activeGuestsDelta?: number;
+    totalGuests?: number;
     todayCheckIns: number;
+    todayCheckInsDelta?: number;
     todayCheckOuts: number;
+    todayCheckOutsDelta?: number;
     futureReservations: number;
+    futureReservationsDelta?: number;
     cancelledReservations: number;
+    cancelledReservationsDelta?: number;
     dailyRevenue: number;
     monthlyRevenue: number;
     annualRevenue: number;
     totalExpenses: number;
     netProfit: number;
+    netProfitDelta?: number;
     revpar: number;
     adr: number;
   };

@@ -351,13 +351,12 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
         </div>
 
         <div className="overflow-x-auto">
-          <div role="table" aria-label="Hóspedes" className="min-w-[1040px]">
+          <div role="table" aria-label="Hóspedes" className="min-w-[860px]">
             <div
               role="row"
-              className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 px-5 py-3 bg-[#FAF8F4] dark:bg-[#152137] border-y border-[#E9E4DA] dark:border-[#24324D] text-[11px] font-extrabold tracking-[0.1em] text-[#5C6578] dark:text-[#A7B0C2]"
+              className="grid grid-cols-[minmax(0,2.5fr)_minmax(0,2.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 px-5 py-3 bg-[#FAF8F4] dark:bg-[#152137] border-y border-[#E9E4DA] dark:border-[#24324D] text-[11px] font-extrabold tracking-[0.1em] text-[#5C6578] dark:text-[#A7B0C2]"
             >
               <div role="columnheader">HÓSPEDE</div>
-              <div role="columnheader">DOCUMENTO</div>
               <div role="columnheader">CONTACTOS</div>
               <div role="columnheader">ESTADIAS</div>
               <div role="columnheader" className="text-right">
@@ -382,7 +381,7 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
                   key={g.id}
                   role="row"
                   onClick={() => openDetails(g)}
-                  className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 items-center px-5 py-4 border-b border-[#E9E4DA] dark:border-[#24324D] hover:bg-[#FAF8F4] dark:hover:bg-[#152137] transition-colors cursor-pointer"
+                  className="grid grid-cols-[minmax(0,2.5fr)_minmax(0,2.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_184px] gap-4 items-center px-5 py-4 border-b border-[#E9E4DA] dark:border-[#24324D] hover:bg-[#FAF8F4] dark:hover:bg-[#152137] transition-colors cursor-pointer"
                 >
                   <div role="cell" className="flex items-center gap-3.5 min-w-0">
                     <StorageImage
@@ -413,11 +412,6 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
                       </div>
                       <div className="mt-0.5 text-[13px] text-[#5C6578] dark:text-[#A7B0C2] truncate">{origin}</div>
                     </div>
-                  </div>
-
-                  <div role="cell">
-                    <div className="text-xs text-[#5C6578] dark:text-[#A7B0C2]">{g.doc_type}</div>
-                    <div className="text-sm font-semibold">{g.doc_number}</div>
                   </div>
 
                   <div role="cell" className="min-w-0 break-words">

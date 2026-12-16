@@ -67,7 +67,7 @@ function canUploadCategory(user: AuthUser, category: StorageCategory): boolean {
         (hasServicesOperationsAccess(user.role) && (hasPermission(user, 'users') || hasPermission(user, 'finance')))
       );
     case 'avatars':
-      return hasPermission(user, 'users') || hasPermission(user, 'view');
+      return true;
     default:
       return false;
   }
@@ -75,7 +75,13 @@ function canUploadCategory(user: AuthUser, category: StorageCategory): boolean {
 
 function canReadPrivateKey(user: AuthUser, key: string): boolean {
   if (user.role === 'Superadministrador') return true;
+  if (user.avatar_url && user.avatar_url.trim() === `storage://private/${key}`) {
+    return true;
+  }
   const topFolder = key.split('/')[0];
+  if (topFolder === 'avatars') {
+    return true;
+  }
   if (topFolder === 'employees') {
     return hasServicesOperationsAccess(user.role);
   }
@@ -87,7 +93,7 @@ function canReadPrivateKey(user: AuthUser, key: string): boolean {
       hasServicesOperationsAccess(user.role)
     );
   }
-  if (topFolder === 'guests' || topFolder === 'avatars') {
+  if (topFolder === 'guests') {
     return hasPermission(user, 'view');
   }
   return hasServicesOperationsAccess(user.role);

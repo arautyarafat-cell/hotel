@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS hotel_settings (
 
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
+  employee_id INTEGER,
   full_name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -47,8 +48,24 @@ CREATE TABLE IF NOT EXISTS users (
   is_active INTEGER NOT NULL DEFAULT 1,
   token_version INTEGER NOT NULL DEFAULT 1,
   avatar_url TEXT DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  alt_phone TEXT NOT NULL DEFAULT '',
+  birth_date TEXT NOT NULL DEFAULT '',
+  gender TEXT NOT NULL DEFAULT '',
+  nationality TEXT NOT NULL DEFAULT 'Angolana',
+  doc_type TEXT NOT NULL DEFAULT 'BI',
+  doc_number TEXT NOT NULL DEFAULT '',
+  nif TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT 'Luanda',
+  department TEXT NOT NULL DEFAULT '',
+  job_title TEXT NOT NULL DEFAULT '',
+  emergency_contact_name TEXT NOT NULL DEFAULT '',
+  emergency_contact_phone TEXT NOT NULL DEFAULT '',
+  bio TEXT NOT NULL DEFAULT '',
   last_login TEXT,
-  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
 CREATE TABLE IF NOT EXISTS password_resets (
@@ -451,6 +468,7 @@ CREATE TABLE IF NOT EXISTS guest_registration_cards (
 
 -- Indexes for common queries
 CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users (lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_employee_unique ON users (employee_id) WHERE employee_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_guests_doc_unique ON guests (upper(regexp_replace(trim(doc_number), '\s+', '', 'g'))) WHERE trim(doc_number) <> '';
 CREATE INDEX IF NOT EXISTS idx_reservations_dates_status ON reservations (room_id, status, check_in_date, check_out_date);
 CREATE INDEX IF NOT EXISTS idx_reservations_guest ON reservations (guest_id);

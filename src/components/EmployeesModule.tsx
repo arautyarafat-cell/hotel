@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  KeyRound,
   Paperclip,
   Pencil,
   Plus,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Upload,
   User,
+  UserPlus,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatCurrency, formatDatePT, sanitizeDocumentUrl, sanitizeImageUrl, todayLuandaISO } from '../lib/format';
@@ -38,6 +40,7 @@ interface EmployeesModuleProps {
   canEdit: boolean;
   canFinance: boolean;
   canUsers?: boolean;
+  onOpenUserAccess?: (employeeId: number) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -190,6 +193,7 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
   canEdit,
   canFinance,
   canUsers = false,
+  onOpenUserAccess,
   onNotify,
 }) => {
   const canSensitiveHr = canFinance || canUsers;
@@ -574,6 +578,31 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
         ]
       : []),
     {
+      key: 'access',
+      header: 'Acesso Sistema',
+      render: (e) =>
+        e.user_id ? (
+          <div className="text-xs">
+            <span className="font-medium text-[#B3883F] dark:text-[#D1AC66] block">{e.user_role}</span>
+            <span className={`text-[11px] ${e.user_is_active ? 'text-emerald-600' : 'text-red-500'}`}>
+              {e.user_is_active ? 'Conta Ativa' : 'Conta Inativa'}
+            </span>
+          </div>
+        ) : onOpenUserAccess ? (
+          <button
+            type="button"
+            onClick={() => onOpenUserAccess(e.id)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-[#B3883F]/10 text-[#B3883F] dark:text-[#D1AC66] hover:bg-[#B3883F]/20 transition-colors"
+            title="Atribuir função e dados de acesso"
+          >
+            <UserPlus className="w-3 h-3" />
+            Atribuir Acesso
+          </button>
+        ) : (
+          <span className="text-xs text-slate-400">Sem acesso</span>
+        ),
+    },
+    {
       key: 'status',
       header: 'Estado',
       render: (e) => (
@@ -597,6 +626,16 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
       align: 'right',
       render: (e) => (
         <div className="flex items-center justify-end gap-1">
+          {onOpenUserAccess && (
+            <button
+              type="button"
+              onClick={() => onOpenUserAccess(e.id)}
+              className="p-1.5 rounded text-slate-400 hover:text-sky-600"
+              title={e.user_id ? 'Gerir Conta & Permissões' : 'Criar Acesso no Sistema'}
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setViewing(e)}
@@ -1517,6 +1556,20 @@ export const EmployeesModule: React.FC<EmployeesModuleProps> = ({
             <button type="button" onClick={() => setViewing(null)} className="hms-btn-secondary">
               Fechar
             </button>
+            {viewing && onOpenUserAccess && (
+              <button
+                type="button"
+                onClick={() => {
+                  const empId = viewing.id;
+                  setViewing(null);
+                  onOpenUserAccess(empId);
+                }}
+                className="hms-btn-secondary"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#B3883F]" />
+                {viewing.user_id ? 'Gerir Acesso' : 'Atribuir Função & Acesso'}
+              </button>
+            )}
             {viewing && canEdit && (
               <button
                 type="button"

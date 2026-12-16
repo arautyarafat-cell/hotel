@@ -32,7 +32,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
     try {
       const uploaded = await uploadMediaFile(file, 'logos');
       setForm((prev) => ({ ...prev, logo_url: uploaded.ref }));
-      onNotify('success', `Logótipo carregado (${Math.round(uploaded.sizeBytes / 1024)} KB) com transparência preservada.`);
+      onNotify('success', `Logótipo carregado (${Math.round(uploaded.sizeBytes / 1024)} KB). Guarde as configurações para aplicar.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar logótipo.');
     } finally {
