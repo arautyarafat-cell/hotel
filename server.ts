@@ -7,6 +7,7 @@ import { asyncHandler, HttpError } from './server/auth.ts';
 import { closeDatabase, createBackupSnapshot, db, initializeSchema, seedInitialHotelData } from './server/db.ts';
 import { registerCoreRoutes } from './server/routes.ts';
 import { registerOperationsRoutes } from './server/routesOperations.ts';
+import { registerPublicRoutes } from './server/routesPublic.ts';
 import { registerRegistrationRoutes } from './server/routesRegistration.ts';
 import { registerStorageRoutes } from './server/routesStorage.ts';
 
@@ -129,6 +130,7 @@ async function startServer() {
   );
 
   // Register modular REST API routes
+  registerPublicRoutes(app);
   registerCoreRoutes(app);
   registerOperationsRoutes(app);
   registerRegistrationRoutes(app);

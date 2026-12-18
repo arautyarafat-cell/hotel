@@ -25,6 +25,7 @@ interface AuthScreenProps {
   darkMode: boolean;
   onToggleDark: () => void;
   onAuthenticated: (user: AuthUser) => void;
+  onBackToPublic?: () => void;
 }
 
 const SHOWCASE_SLIDES = [
@@ -55,6 +56,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   darkMode,
   onToggleDark,
   onAuthenticated,
+  onBackToPublic,
 }) => {
   const [mode, setMode] = useState<'login' | 'recover'>('login');
   const [slideIdx, setSlideIdx] = useState(0);
@@ -254,9 +256,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <div className="lg:col-span-7 flex flex-col justify-between p-7 sm:p-11 lg:p-14">
           {/* Top Utility Row */}
           <div className="flex items-center justify-between gap-4">
-            <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
-              Portal Administrativo &amp; Operacional
-            </span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {onBackToPublic && (
+                <button
+                  type="button"
+                  onClick={onBackToPublic}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#B3883F] dark:hover:text-[#D1AC66] bg-slate-100/90 dark:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Site Público
+                </button>
+              )}
+              <span className="text-xs font-medium text-slate-400 dark:text-slate-500 truncate">
+                Portal Administrativo &amp; Operacional
+              </span>
+            </div>
             <button
               type="button"
               onClick={onToggleDark}

@@ -333,6 +333,8 @@ export const BACKUP_TABLES = [
   'guests',
   'reservations',
   'reservation_guests',
+  'reservation_history',
+  'reservation_notifications',
   'stays',
   'stay_guests',
   'room_charges',
@@ -426,8 +428,9 @@ export async function seedInitialHotelData(): Promise<void> {
       `INSERT INTO hotel_settings (
         id, hotel_name, logo_url, address, phone, email, nif, currency, exchange_rates_json,
         language, timezone, tax_rate, invoice_prefix, receipt_prefix, note_prefix, next_doc_number,
-        invoice_template, checkin_time, checkout_time, cancellation_policy, booking_rules, payment_methods_json, auto_backup_hours
-      ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+        invoice_template, checkin_time, checkout_time, cancellation_policy, booking_rules, payment_methods_json, auto_backup_hours,
+        hotel_tagline, hotel_description, whatsapp, city, country, hotel_photos_json, hotel_services_json
+      ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)`,
       [
         'Hotel Atlântico Luanda',
         '/src/assets/images/hotel_hero_lobby_1797092823132.jpg',
@@ -459,6 +462,25 @@ export async function seedInitialHotelData(): Promise<void> {
           'Outros',
         ]),
         24,
+        'Hospitalidade de Excelência à Beira da Baía',
+        'Localizado numa posição privilegiada com vista panorâmica sobre a baía, o Hotel Atlântico Luanda combina arquitetura contemporânea, serviço personalizado 24 horas e conforto superior para estadias executivas e de lazer.',
+        '+244 222 041 800',
+        'Luanda',
+        'Angola',
+        JSON.stringify([
+          { title: 'Fachada & Entrada Principal', url: '/src/assets/images/hotel_hero_exterior.jpg' },
+          { title: 'Átrio & Receção 24h', url: '/src/assets/images/hotel_hero_lobby_1797092823132.jpg' },
+          { title: 'Suites Panorâmicas', url: '/src/assets/images/room_suite_1797092826477.jpg' },
+          { title: 'Alojamento Deluxe', url: '/src/assets/images/room_deluxe_1797092826741.jpg' },
+        ]),
+        JSON.stringify([
+          { name: 'Pequeno-Almoço Buffet', description: 'Servido diariamente no restaurante principal com produtos frescos locais e internacionais.', included: true },
+          { name: 'Wi-Fi Fibra de Alta Velocidade', description: 'Cobertura integral em todos os quartos, áreas comuns e salas de reunião.', included: true },
+          { name: 'Receção & Concierge 24h', description: 'Equipa multilingue disponível a qualquer hora para apoio durante a sua estadia.', included: true },
+          { name: 'Transfer Aeroporto', description: 'Serviço privativo de recolha e entrega no Aeroporto Internacional mediante agendamento.', included: false },
+          { name: 'Restaurante & Lounge Bar', description: 'Gastronomia angolana e internacional com carta de vinhos selecionada.', included: false },
+          { name: 'Lavandaria & Engomadoria Express', description: 'Recolha e entrega no próprio dia para maior comodidade executiva.', included: false },
+        ]),
       ],
     );
 

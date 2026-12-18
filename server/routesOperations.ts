@@ -1776,6 +1776,8 @@ export function registerOperationsRoutes(app: Express): void {
           ...row,
           exchange_rates: parseJson(row.exchange_rates_json as string, { AOA: 1, USD: 0.00108, EUR: 0.00101 }),
           payment_methods: parseJson<string[]>(row.payment_methods_json as string, []),
+          hotel_photos: parseJson(row.hotel_photos_json as string, []),
+          hotel_services: parseJson(row.hotel_services_json as string, []),
         },
       });
     }),
@@ -1806,7 +1808,8 @@ export function registerOperationsRoutes(app: Express): void {
           hotel_name=$1, logo_url=$2, address=$3, phone=$4, email=$5, nif=$6, currency=$7, exchange_rates_json=$8,
           language=$9, timezone=$10, tax_rate=$11, invoice_prefix=$12, receipt_prefix=$13, note_prefix=$14, next_doc_number=$15,
           invoice_template=$16, checkin_time=$17, checkout_time=$18, cancellation_policy=$19, booking_rules=$20, payment_methods_json=$21,
-          auto_backup_hours=$22, updated_at=$23
+          auto_backup_hours=$22, hotel_tagline=$23, hotel_description=$24, whatsapp=$25, city=$26, country=$27,
+          hotel_photos_json=$28, hotel_services_json=$29, updated_at=$30
          WHERE id = 1`,
         [
           b.hotel_name ?? cur.hotel_name,
@@ -1831,6 +1834,13 @@ export function registerOperationsRoutes(app: Express): void {
           b.booking_rules ?? cur.booking_rules ?? '',
           b.payment_methods ? JSON.stringify(b.payment_methods) : cur.payment_methods_json,
           autoBackupHours,
+          b.hotel_tagline ?? cur.hotel_tagline ?? '',
+          b.hotel_description ?? cur.hotel_description ?? '',
+          b.whatsapp ?? cur.whatsapp ?? cur.phone ?? '',
+          b.city ?? cur.city ?? 'Luanda',
+          b.country ?? cur.country ?? 'Angola',
+          b.hotel_photos !== undefined ? JSON.stringify(Array.isArray(b.hotel_photos) ? b.hotel_photos : []) : cur.hotel_photos_json ?? '[]',
+          b.hotel_services !== undefined ? JSON.stringify(Array.isArray(b.hotel_services) ? b.hotel_services : []) : cur.hotel_services_json ?? '[]',
           new Date().toISOString(),
         ],
       );

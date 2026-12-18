@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS hotel_settings (
   booking_rules TEXT NOT NULL DEFAULT '',
   payment_methods_json TEXT NOT NULL DEFAULT '[]',
   auto_backup_hours INTEGER NOT NULL DEFAULT 24,
+  hotel_tagline TEXT NOT NULL DEFAULT '',
+  hotel_description TEXT NOT NULL DEFAULT '',
+  whatsapp TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT 'Luanda',
+  country TEXT NOT NULL DEFAULT 'Angola',
+  hotel_photos_json TEXT NOT NULL DEFAULT '[]',
+  hotel_services_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
@@ -97,7 +104,12 @@ CREATE TABLE IF NOT EXISTS room_categories (
   max_capacity INTEGER NOT NULL DEFAULT 2,
   default_beds INTEGER NOT NULL DEFAULT 1,
   amenities_json TEXT NOT NULL DEFAULT '[]',
-  image_url TEXT NOT NULL DEFAULT ''
+  image_url TEXT NOT NULL DEFAULT '',
+  area_sqm DOUBLE PRECISION NOT NULL DEFAULT 28,
+  bed_type TEXT NOT NULL DEFAULT 'Cama Queen',
+  included_services_json TEXT NOT NULL DEFAULT '[]',
+  gallery_json TEXT NOT NULL DEFAULT '[]',
+  conditions TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS rooms (
@@ -112,6 +124,10 @@ CREATE TABLE IF NOT EXISTS rooms (
   status TEXT NOT NULL DEFAULT 'Disponível',
   features_json TEXT NOT NULL DEFAULT '[]',
   photo_url TEXT NOT NULL DEFAULT '',
+  area_sqm DOUBLE PRECISION,
+  bed_type TEXT NOT NULL DEFAULT '',
+  public_description TEXT NOT NULL DEFAULT '',
+  gallery_json TEXT NOT NULL DEFAULT '[]',
   notes TEXT DEFAULT '',
   updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
@@ -140,15 +156,20 @@ CREATE TABLE IF NOT EXISTS guests (
   preferences TEXT DEFAULT '',
   notes TEXT DEFAULT '',
   is_vip INTEGER NOT NULL DEFAULT 0,
+  registration_source TEXT NOT NULL DEFAULT 'Presencial',
   created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
 CREATE TABLE IF NOT EXISTS reservations (
   id SERIAL PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
-  guest_id INTEGER NOT NULL REFERENCES guests(id),
+  guest_id INTEGER REFERENCES guests(id),
   room_id INTEGER NOT NULL REFERENCES rooms(id),
   channel TEXT NOT NULL DEFAULT 'Presencial',
+  booking_source TEXT NOT NULL DEFAULT 'Painel Administrativo',
+  booking_group_code TEXT NOT NULL DEFAULT '',
+  rooms_requested INTEGER NOT NULL DEFAULT 1,
+  idempotency_key TEXT,
   check_in_date TEXT NOT NULL,
   check_out_date TEXT NOT NULL,
   actual_check_in TEXT,
@@ -156,16 +177,63 @@ CREATE TABLE IF NOT EXISTS reservations (
   adults INTEGER NOT NULL DEFAULT 1,
   children INTEGER NOT NULL DEFAULT 0,
   companions_json TEXT NOT NULL DEFAULT '[]',
-  status TEXT NOT NULL DEFAULT 'Confirmada' CHECK (status IN ('Pendente', 'Confirmada', 'Cancelada', 'No-show', 'Em hospedagem', 'Concluída')),
+  status TEXT NOT NULL DEFAULT 'Confirmada' CHECK (status IN ('Pendente', 'Confirmada', 'Recusada', 'Cancelada', 'No-show', 'Em hospedagem', 'Concluída')),
   nightly_rate DOUBLE PRECISION NOT NULL,
   discount_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
   deposit_paid DOUBLE PRECISION NOT NULL DEFAULT 0,
   total_room_amount DOUBLE PRECISION NOT NULL,
   notes TEXT DEFAULT '',
+  online_guest_name TEXT NOT NULL DEFAULT '',
+  online_guest_nationality TEXT NOT NULL DEFAULT '',
+  online_guest_doc_type TEXT NOT NULL DEFAULT '',
+  online_guest_doc_number TEXT NOT NULL DEFAULT '',
+  online_guest_phone TEXT NOT NULL DEFAULT '',
+  online_guest_email TEXT NOT NULL DEFAULT '',
+  online_guest_address TEXT NOT NULL DEFAULT '',
+  online_guest_country TEXT NOT NULL DEFAULT '',
+  online_guest_city TEXT NOT NULL DEFAULT '',
+  special_requests TEXT NOT NULL DEFAULT '',
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  cancellation_reason TEXT NOT NULL DEFAULT '',
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  confirmed_at TEXT,
+  rejected_at TEXT,
+  cancelled_at TEXT,
+  client_ip_hash TEXT NOT NULL DEFAULT '',
   confirmation_sent_at TEXT,
   created_by TEXT DEFAULT '',
   created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   updated_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS reservation_history (
+  id SERIAL PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  previous_status TEXT NOT NULL DEFAULT '',
+  new_status TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '',
+  actor_type TEXT NOT NULL DEFAULT 'Sistema',
+  actor_id INTEGER,
+  actor_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE TABLE IF NOT EXISTS reservation_notifications (
+  id SERIAL PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  recipient_email TEXT NOT NULL DEFAULT '',
+  recipient_name TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'email',
+  subject TEXT NOT NULL DEFAULT '',
+  body_preview TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Pendente' CHECK (status IN ('Enviada', 'Falhada', 'Não configurada', 'Pendente')),
+  error_message TEXT NOT NULL DEFAULT '',
+  sent_at TEXT,
+  created_at TEXT DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 );
 
 CREATE TABLE IF NOT EXISTS reservation_guests (
@@ -472,6 +540,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_employee_unique ON users (employee_i
 CREATE UNIQUE INDEX IF NOT EXISTS idx_guests_doc_unique ON guests (upper(regexp_replace(trim(doc_number), '\s+', '', 'g'))) WHERE trim(doc_number) <> '';
 CREATE INDEX IF NOT EXISTS idx_reservations_dates_status ON reservations (room_id, status, check_in_date, check_out_date);
 CREATE INDEX IF NOT EXISTS idx_reservations_guest ON reservations (guest_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reservations_idempotency ON reservations (idempotency_key) WHERE idempotency_key IS NOT NULL AND trim(idempotency_key) <> '';
+CREATE INDEX IF NOT EXISTS idx_reservations_source_status ON reservations (booking_source, status, check_in_date);
+CREATE INDEX IF NOT EXISTS idx_reservation_history_res ON reservation_history (reservation_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reservation_notifications_res ON reservation_notifications (reservation_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_reservation_guests_primary ON reservation_guests (reservation_id) WHERE is_primary = TRUE;
 CREATE INDEX IF NOT EXISTS idx_reservation_guests_guest ON reservation_guests (guest_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stays_active_room ON stays (room_id) WHERE status = 'Ativa';

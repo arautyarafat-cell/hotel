@@ -118,6 +118,9 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
     status: 'Disponível' as RoomStatus,
     featuresText: '',
     photo_url: '',
+    area_sqm: 28,
+    bed_type: '',
+    public_description: '',
     notes: '',
   });
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -162,6 +165,9 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
       status: 'Disponível',
       featuresText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
       photo_url: '',
+      area_sqm: firstCat?.area_sqm || 28,
+      bed_type: firstCat?.bed_type || 'Cama Queen',
+      public_description: firstCat?.description || '',
       notes: '',
     });
     setEditModal(true);
@@ -180,6 +186,9 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
       status: room.status,
       featuresText: room.features.join(', '),
       photo_url: room.photo_url || '',
+      area_sqm: room.area_sqm || 28,
+      bed_type: room.bed_type || '',
+      public_description: room.public_description || '',
       notes: room.notes || '',
     });
     setEditModal(true);
@@ -806,8 +815,41 @@ export const RoomsModule: React.FC<RoomsModuleProps> = ({
             />
           </div>
 
+          <div>
+            <label className="hms-label">Dimensão (m² · Site Público)</label>
+            <input
+              type="number"
+              min={8}
+              value={form.area_sqm}
+              onChange={(e) => setForm({ ...form, area_sqm: Number(e.target.value) })}
+              className="hms-input font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="hms-label">Tipo de Cama (Site Público)</label>
+            <input
+              type="text"
+              value={form.bed_type}
+              onChange={(e) => setForm({ ...form, bed_type: e.target.value })}
+              placeholder="Ex.: 1 Cama King ou 2 Camas Twin"
+              className="hms-input"
+            />
+          </div>
+
           <div className="sm:col-span-2">
-            <label className="hms-label">Observações</label>
+            <label className="hms-label">Descrição Pública do Quarto (Opcional — reflete no Site Público)</label>
+            <textarea
+              rows={2}
+              value={form.public_description}
+              onChange={(e) => setForm({ ...form, public_description: e.target.value })}
+              placeholder="Descrição apresentada aos visitantes do site público..."
+              className="hms-input"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="hms-label">Observações Internas (Operacional)</label>
             <textarea
               rows={2}
               value={form.notes}

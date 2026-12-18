@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   Calendar as CalendarIcon,
   Check,
   ChevronLeft,
@@ -7,7 +8,10 @@ import {
   ClipboardList,
   DoorOpen,
   Eye,
+  Globe,
+  History,
   List,
+  Mail,
   MailCheck,
   Pencil,
   Plus,
@@ -17,12 +21,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { diffDays, formatCurrency, formatDatePT, todayLuandaISO } from '../lib/format';
+import { diffDays, formatCurrency, formatDatePT, formatDateTimePT, todayLuandaISO } from '../lib/format';
 import type {
   Guest,
   HotelSettings,
   Reservation,
   ReservationChannel,
+  ReservationHistoryEntry,
+  ReservationNotificationLog,
   Room,
   RoomCategory,
 } from '../types/hms';
@@ -44,11 +50,16 @@ interface ReservationsModuleProps {
 const STATUS_TONE: Record<string, { dot: string; text: string }> = {
   Pendente: { dot: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400' },
   Confirmada: { dot: 'bg-sky-500', text: 'text-sky-700 dark:text-sky-400' },
+  Recusada: { dot: 'bg-rose-600', text: 'text-rose-700 dark:text-rose-400' },
   'Em hospedagem': { dot: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-400' },
   Concluída: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400' },
   'No-show': { dot: 'bg-orange-500', text: 'text-orange-700 dark:text-orange-400' },
   Cancelada: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400' },
 };
+
+function isOnlineReservation(r: Reservation): boolean {
+  return r.channel === 'Online' || r.booking_source === 'Site Público';
+}
 
 function addDaysISO(iso: string, offset: number): string {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -76,10 +87,15 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
   const [calScale, setCalScale] = useState<'day' | 'week' | 'month'>('week');
   const [calAnchor, setCalAnchor] = useState<string>(todayLuandaISO());
   const [statusFilter, setStatusFilter] = useState<string>('Todas');
+  const [sourceFilter, setSourceFilter] = useState<'Todas' | 'Online' | 'Interna'>('Todas');
+  const [checkInFilter, setCheckInFilter] = useState<string>('');
+  const [checkOutFilter, setCheckOutFilter] = useState<string>('');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Reservation | null>(null);
   const [detailTarget, setDetailTarget] = useState<Reservation | null>(null);
+  const [detailHistory, setDetailHistory] = useState<ReservationHistoryEntry[]>([]);
+  const [detailNotifications, setDetailNotifications] = useState<ReservationNotificationLog[]>([]);
   const [availableRooms, setAvailableRooms] = useState<Room[]>([]);
   const [checkingAvail, setCheckingAvail] = useState(false);
 
@@ -106,6 +122,9 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
   const [quickGuest, setQuickGuest] = useState({ full_name: '', doc_type: 'BI', doc_number: '', phone: '', email: '' });
 
   const [cancelTarget, setCancelTarget] = useState<Reservation | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<Reservation | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -130,12 +149,28 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
     }
   };
 
+  const openDetailModal = async (r: Reservation) => {
+    setDetailTarget(r);
+    setDetailHistory([]);
+    setDetailNotifications([]);
+    try {
+      const res = await apiFetch<{
+        history: ReservationHistoryEntry[];
+        notifications: ReservationNotificationLog[];
+      }>(`/api/reservations/${r.id}/history`);
+      setDetailHistory(res.history || []);
+      setDetailNotifications(res.notifications || []);
+    } catch {
+      // Ignore history fetch errors
+    }
+  };
+
   useEffect(() => {
     (async () => {
       const list = await load();
       if (initialReservationId) {
         const match = list.find((r) => r.id === initialReservationId);
-        if (match) setDetailTarget(match);
+        if (match) void openDetailModal(match);
       }
     })();
   }, [initialReservationId]);
@@ -202,7 +237,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
     setExtraGuestSelect(0);
     const linkedExtras = (r.linked_guests || []).filter((lg) => !lg.is_primary).map((lg) => lg.id);
     setForm({
-      guest_id: r.guest_id,
+      guest_id: r.guest_id || 0,
       additional_guest_ids: linkedExtras,
       category_id: 0,
       room_id: r.room_id,
@@ -257,7 +292,8 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.guest_id || !form.room_id) {
+    const isPendingOnlineUnlinked = Boolean(editing && !editing.guest_id && editing.online_guest_name);
+    if ((!form.guest_id && !isPendingOnlineUnlinked) || !form.room_id) {
       onNotify('error', 'Selecione o hóspede e um quarto disponível.');
       return;
     }
@@ -270,7 +306,11 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
       if (editing) {
         await apiFetch(`/api/reservations/${editing.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ ...form, status: editing.status === 'Pendente' || editing.status === 'Confirmada' ? form.status : editing.status }),
+          body: JSON.stringify({
+            ...form,
+            guest_id: form.guest_id || null,
+            status: editing.status === 'Pendente' || editing.status === 'Confirmada' ? form.status : editing.status,
+          }),
         });
         onNotify('success', `Reserva ${editing.code} atualizada.`);
       } else {
@@ -289,23 +329,57 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
     }
   };
 
-  const handleAction = async (r: Reservation, action: 'confirm' | 'cancel' | 'no_show' | 'send_confirmation') => {
+  const handleAction = async (
+    r: Reservation,
+    action: 'confirm' | 'reject' | 'cancel' | 'no_show' | 'send_confirmation',
+    reason?: string,
+  ) => {
     setSaving(true);
     try {
-      await apiFetch(`/api/reservations/${r.id}/action`, {
+      const res = await apiFetch<{
+        ok?: boolean;
+        guest_uid?: string;
+        guest_action?: 'already_linked' | 'reused_existing' | 'created_new';
+        email_notification?: { status: string; sent: boolean; message: string } | null;
+      }>(`/api/reservations/${r.id}/action`, {
         method: 'POST',
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, reason }),
       });
-      const msg =
-        action === 'confirm'
-          ? `Reserva ${r.code} confirmada.`
-          : action === 'cancel'
-            ? `Reserva ${r.code} cancelada.`
-            : action === 'no_show'
-              ? `Reserva ${r.code} marcada como No-show.`
-              : `Confirmação da reserva ${r.code} enviada ao hóspede.`;
+
+      let msg = '';
+      if (action === 'confirm') {
+        const guestNote =
+          res.guest_action === 'reused_existing'
+            ? ` Hóspede existente reutilizado (${res.guest_uid}).`
+            : res.guest_action === 'created_new'
+              ? ` Novo hóspede criado (${res.guest_uid}).`
+              : '';
+        const emailNote = res.email_notification
+          ? res.email_notification.sent
+            ? ' E-mail de confirmação enviado.'
+            : ` E-mail: ${res.email_notification.status}.`
+          : '';
+        msg = `Reserva ${r.code} confirmada.${guestNote}${emailNote}`;
+      } else if (action === 'reject') {
+        msg = `Pedido ${r.code} recusado.`;
+      } else if (action === 'cancel') {
+        msg = `Reserva ${r.code} cancelada.`;
+      } else if (action === 'no_show') {
+        msg = `Reserva ${r.code} marcada como No-show.`;
+      } else {
+        if (res.email_notification && !res.email_notification.sent) {
+          onNotify('error', `Não foi possível enviar o e-mail (${res.email_notification.status}): ${res.email_notification.message}`);
+          await load();
+          return;
+        }
+        msg = `Confirmação da reserva ${r.code} enviada ao hóspede.`;
+      }
+
       onNotify('success', msg);
       setCancelTarget(null);
+      setCancelReason('');
+      setRejectTarget(null);
+      setRejectReason('');
       setDetailTarget(null);
       await load();
     } catch (err) {
@@ -317,7 +391,18 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
 
   const nights = diffDays(form.check_in_date, form.check_out_date);
   const estimatedTotal = Math.max(0, nights * form.nightly_rate - form.discount_amount);
-  const filteredList = reservations.filter((r) => statusFilter === 'Todas' || r.status === statusFilter);
+  const pendingOnlineCount = useMemo(
+    () => reservations.filter((r) => r.status === 'Pendente' && isOnlineReservation(r)).length,
+    [reservations],
+  );
+  const filteredList = reservations.filter((r) => {
+    if (statusFilter !== 'Todas' && r.status !== statusFilter) return false;
+    if (sourceFilter === 'Online' && !isOnlineReservation(r)) return false;
+    if (sourceFilter === 'Interna' && isOnlineReservation(r)) return false;
+    if (checkInFilter && r.check_in_date !== checkInFilter) return false;
+    if (checkOutFilter && r.check_out_date !== checkOutFilter) return false;
+    return true;
+  });
 
   const calendarDays = useMemo(() => {
     const count = calScale === 'day' ? 1 : calScale === 'week' ? 7 : 15;
@@ -326,17 +411,42 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
 
   const columns: Column<Reservation>[] = [
     {
+      key: 'code',
+      header: 'Código & Origem',
+      render: (r) => {
+        const online = isOnlineReservation(r);
+        return (
+          <div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">{r.code}</span>
+              {online ? (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 text-[10px] font-semibold">
+                  <Globe className="w-2.5 h-2.5" />
+                  Online
+                </span>
+              ) : (
+                <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300 text-[10px] font-medium">
+                  {r.channel}
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] text-slate-400 font-mono mt-0.5">{formatDateTimePT(r.created_at)}</p>
+          </div>
+        );
+      },
+    },
+    {
       key: 'guest',
-      header: 'Hóspede',
+      header: 'Cliente / Hóspede',
       render: (r) => (
         <div>
           <div className="flex items-center gap-1.5">
-            {onOpenGuest ? (
+            {r.guest_id && onOpenGuest ? (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenGuest(r.guest_id);
+                  onOpenGuest(r.guest_id!);
                 }}
                 className="font-medium text-slate-900 dark:text-white hover:text-[#855F17] dark:hover:text-[#E0BD74] hover:underline text-left cursor-pointer"
                 title="Abrir cadastro do hóspede"
@@ -353,6 +463,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
             )}
           </div>
           <p className="text-[11px] text-slate-400 font-mono">{r.guest_phone}</p>
+          {r.guest_email && <p className="text-[10px] text-slate-400 truncate max-w-[190px]">{r.guest_email}</p>}
         </div>
       ),
     },
@@ -360,9 +471,14 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
       key: 'room',
       header: 'Alojamento',
       render: (r) => (
-        <span>
-          Quarto <strong className="font-mono">{r.room_number}</strong> · {r.category_name}
-        </span>
+        <div>
+          <span>
+            Quarto <strong className="font-mono">{r.room_number}</strong> · {r.category_name}
+          </span>
+          <p className="text-[11px] text-slate-400">
+            {r.adults} adulto(s){r.children > 0 ? `, ${r.children} criança(s)` : ''}
+          </p>
+        </div>
       ),
     },
     {
@@ -413,7 +529,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
         <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
-            onClick={() => setDetailTarget(r)}
+            onClick={() => openDetailModal(r)}
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06]"
             title="Ver Detalhes da Reserva"
           >
@@ -431,16 +547,29 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
             </button>
           )}
           {canEdit && r.status === 'Pendente' && (
-            <button
-              type="button"
-              onClick={() => handleAction(r, 'confirm')}
-              className="p-1.5 rounded-md text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
-              title="Confirmar Reserva"
-            >
-              <Check className="w-4 h-4" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleAction(r, 'confirm')}
+                className="p-1.5 rounded-md text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+                title="Confirmar Reserva"
+              >
+                <Check className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectTarget(r);
+                  setRejectReason('');
+                }}
+                className="p-1.5 rounded-md text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                title="Recusar Pedido"
+              >
+                <Ban className="w-4 h-4" />
+              </button>
+            </>
           )}
-          {canEdit && r.status !== 'Cancelada' && r.status !== 'No-show' && (
+          {canEdit && !['Cancelada', 'Recusada', 'No-show'].includes(r.status) && (
             <button
               type="button"
               onClick={() => handleAction(r, 'send_confirmation')}
@@ -470,7 +599,10 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setCancelTarget(r)}
+                onClick={() => {
+                  setCancelTarget(r);
+                  setCancelReason('');
+                }}
                 className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
                 title="Cancelar Reserva"
               >
@@ -532,37 +664,110 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
         </div>
       </div>
 
+      {pendingOnlineCount > 0 && (
+        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs">
+            <span className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center font-bold">
+              {pendingOnlineCount}
+            </span>
+            <div>
+              <p className="font-semibold text-amber-900 dark:text-amber-200">
+                {pendingOnlineCount} pedido(s) de reserva online aguardam aprovação da receção
+              </p>
+              <p className="text-amber-700/90 dark:text-amber-300/80">
+                Analise a disponibilidade e confirme ou recuse para notificar o cliente.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode('list');
+              setStatusFilter('Pendente');
+              setSourceFilter('Online');
+            }}
+            className="hms-btn-primary text-xs"
+          >
+            Analisar Pedidos Online
+          </button>
+        </div>
+      )}
+
       {viewMode === 'list' ? (
         <>
-          <div className="flex flex-wrap items-center gap-5 border-b border-slate-200/80 dark:border-white/[0.07]">
-            {(['Todas', 'Pendente', 'Confirmada', 'Em hospedagem', 'Concluída', 'No-show', 'Cancelada'] as const).map((st) => {
-              const active = statusFilter === st;
-              return (
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 dark:border-white/[0.07] pb-3">
+            <div className="flex flex-wrap items-center gap-4">
+              {(['Todas', 'Pendente', 'Confirmada', 'Recusada', 'Em hospedagem', 'Concluída', 'No-show', 'Cancelada'] as const).map((st) => {
+                const active = statusFilter === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`pb-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-[#0A1628] dark:border-[#D1AC66] text-slate-900 dark:text-white font-semibold'
+                        : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value as 'Todas' | 'Online' | 'Interna')}
+                className="hms-input py-1.5 text-xs w-auto"
+              >
+                <option value="Todas">Origem: Todas</option>
+                <option value="Online">Site Público (Online)</option>
+                <option value="Interna">Internas (Presencial / Tel.)</option>
+              </select>
+              <input
+                type="date"
+                value={checkInFilter}
+                onChange={(e) => setCheckInFilter(e.target.value)}
+                title="Filtrar por data de entrada"
+                className="hms-input py-1.5 text-xs font-mono w-auto"
+              />
+              <input
+                type="date"
+                value={checkOutFilter}
+                onChange={(e) => setCheckOutFilter(e.target.value)}
+                title="Filtrar por data de saída"
+                className="hms-input py-1.5 text-xs font-mono w-auto"
+              />
+              {(sourceFilter !== 'Todas' || checkInFilter || checkOutFilter || statusFilter !== 'Todas') && (
                 <button
-                  key={st}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`pb-3 text-xs font-medium border-b-2 transition-colors whitespace-nowrap -mb-px ${
-                    active
-                      ? 'border-[#0A1628] dark:border-[#D1AC66] text-slate-900 dark:text-white font-semibold'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
+                  onClick={() => {
+                    setStatusFilter('Todas');
+                    setSourceFilter('Todas');
+                    setCheckInFilter('');
+                    setCheckOutFilter('');
+                  }}
+                  className="hms-btn-secondary py-1.5 text-xs"
                 >
-                  {st}
+                  Limpar
                 </button>
-              );
-            })}
+              )}
+            </div>
           </div>
 
           <DataTable
             data={filteredList}
             columns={columns}
             rowKey={(r) => r.id}
-            onRowClick={(r) => setDetailTarget(r)}
-            searchPlaceholder="Pesquisar por código, hóspede ou quarto..."
+            onRowClick={(r) => void openDetailModal(r)}
+            searchPlaceholder="Pesquisar por código, hóspede, e-mail ou quarto..."
             searchFilter={(r, q) =>
               r.code.toLowerCase().includes(q) ||
               (r.guest_name || '').toLowerCase().includes(q) ||
+              (r.guest_email || '').toLowerCase().includes(q) ||
+              (r.guest_phone || '').toLowerCase().includes(q) ||
               (r.room_number || '').toLowerCase().includes(q)
             }
           />
@@ -650,6 +855,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
                         (res) =>
                           res.room_id === rm.id &&
                           res.status !== 'Cancelada' &&
+                          res.status !== 'Recusada' &&
                           res.status !== 'No-show' &&
                           res.check_in_date <= day &&
                           res.check_out_date > day,
@@ -658,7 +864,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
                         <td key={day} className="p-1 border-r border-slate-100/80 dark:border-white/[0.04]">
                           {match ? (
                             <div
-                              onClick={() => setDetailTarget(match)}
+                              onClick={() => void openDetailModal(match)}
                               className={`px-2 py-1.5 rounded-md text-[11px] font-medium truncate transition-opacity cursor-pointer hover:opacity-90 ${
                                 match.status === 'Em hospedagem'
                                   ? 'bg-[#0A1628] text-white dark:bg-[#D1AC66] dark:text-[#060B14]'
@@ -803,12 +1009,16 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
                 </button>
               </div>
               <select
-                required
+                required={!(editing && !editing.guest_id && editing.online_guest_name)}
                 value={form.guest_id}
                 onChange={(e) => setForm({ ...form, guest_id: Number(e.target.value) })}
                 className="hms-input"
               >
-                <option value={0}>Selecionar hóspede...</option>
+                <option value={0}>
+                  {editing && !editing.guest_id && editing.online_guest_name
+                    ? `Solicitante Online: ${editing.online_guest_name} (associado ao confirmar)`
+                    : 'Selecionar hóspede...'}
+                </option>
                 {guests.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.full_name} ({g.doc_type}: {g.doc_number})
@@ -1035,24 +1245,93 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
         </form>
       </Modal>
 
-      <ConfirmDialog
+      {/* Cancel Reservation Modal (with optional reason) */}
+      <Modal
         open={!!cancelTarget}
-        title="Cancelar Reserva"
-        message={`Confirma o cancelamento da reserva ${cancelTarget?.code} para ${cancelTarget?.guest_name}? O quarto ficará disponível imediatamente.`}
-        confirmLabel="Sim, Cancelar Reserva"
-        loading={saving}
-        onConfirm={() => cancelTarget && handleAction(cancelTarget, 'cancel')}
-        onCancel={() => setCancelTarget(null)}
-      />
+        onClose={() => setCancelTarget(null)}
+        title={`Cancelar Reserva ${cancelTarget?.code || ''}`}
+        subtitle={`Hóspede: ${cancelTarget?.guest_name || ''}`}
+        footer={
+          <>
+            <button type="button" onClick={() => setCancelTarget(null)} className="hms-btn-secondary">
+              Voltar
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => cancelTarget && handleAction(cancelTarget, 'cancel', cancelReason)}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'A cancelar...' : 'Confirmar Cancelamento'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-slate-600 dark:text-slate-300">
+            O quarto será libertado imediatamente conforme as regras do hotel.
+          </p>
+          <div>
+            <label className="hms-label">Motivo do Cancelamento (Opcional)</label>
+            <textarea
+              rows={2}
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder="Ex.: Pedido do cliente dentro do prazo de cancelamento gratuito..."
+              className="hms-input"
+            />
+          </div>
+        </div>
+      </Modal>
 
-      {/* Reservation Detail Modal with Check-in & Cross-module Navigation */}
+      {/* Reject Online Reservation Modal (mandatory reason) */}
+      <Modal
+        open={!!rejectTarget}
+        onClose={() => setRejectTarget(null)}
+        title={`Recusar Pedido ${rejectTarget?.code || ''}`}
+        subtitle={`Solicitante: ${rejectTarget?.guest_name || ''}`}
+        footer={
+          <>
+            <button type="button" onClick={() => setRejectTarget(null)} className="hms-btn-secondary">
+              Voltar
+            </button>
+            <button
+              type="button"
+              disabled={saving || rejectReason.trim().length < 3}
+              onClick={() => rejectTarget && handleAction(rejectTarget, 'reject', rejectReason.trim())}
+              className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'A recusar...' : 'Confirmar Recusa'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-slate-600 dark:text-slate-300">
+            Informe o motivo da recusa. O pedido ficará marcado como <strong>Recusada</strong> e o quarto voltará a ficar disponível.
+          </p>
+          <div>
+            <label className="hms-label">Motivo da Recusa *</label>
+            <textarea
+              rows={3}
+              required
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Ex.: Sem disponibilidade na tipologia para o período solicitado / Manutenção programada..."
+              className="hms-input"
+            />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reservation Detail Modal with Check-in, History & Notification Logs */}
       <Modal
         open={!!detailTarget}
         onClose={() => setDetailTarget(null)}
         title={detailTarget ? `Reserva ${detailTarget.code}` : ''}
         subtitle={
           detailTarget
-            ? `Quarto ${detailTarget.room_number} (${detailTarget.category_name}) · ${detailTarget.status}`
+            ? `Quarto ${detailTarget.room_number} (${detailTarget.category_name}) · ${detailTarget.status}${isOnlineReservation(detailTarget) ? ' · Origem: Site Público (Online)' : ` · Canal: ${detailTarget.channel}`}`
             : ''
         }
         size="lg"
@@ -1060,11 +1339,11 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
           detailTarget ? (
             <div className="flex flex-wrap items-center justify-between gap-2 w-full">
               <div className="flex flex-wrap items-center gap-2">
-                {onOpenGuest && (
+                {detailTarget.guest_id && onOpenGuest && (
                   <button
                     type="button"
                     onClick={() => {
-                      const gid = detailTarget.guest_id;
+                      const gid = detailTarget.guest_id!;
                       setDetailTarget(null);
                       onOpenGuest(gid);
                     }}
@@ -1082,7 +1361,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
                         cardId: detailTarget.reg_card_id || undefined,
                         stayId: detailTarget.stay_id || undefined,
                         reservationId: detailTarget.id,
-                        guestId: detailTarget.guest_id,
+                        guestId: detailTarget.guest_id || undefined,
                       };
                       setDetailTarget(null);
                       onOpenRegistrationCard(opts);
@@ -1096,13 +1375,31 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {canEdit && detailTarget.status === 'Pendente' && (
-                  <button
-                    type="button"
-                    onClick={() => handleAction(detailTarget, 'confirm')}
-                    className="hms-btn-secondary"
-                  >
-                    Confirmar Reserva
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        const target = detailTarget;
+                        setDetailTarget(null);
+                        setRejectTarget(target);
+                        setRejectReason('');
+                      }}
+                      className="hms-btn-secondary text-rose-600"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      Recusar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleAction(detailTarget, 'confirm')}
+                      className="hms-btn-primary"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Confirmar Reserva
+                    </button>
+                  </>
                 )}
                 {canEdit && detailTarget.status === 'Confirmada' && onStartCheckIn && (
                   <button
@@ -1127,7 +1424,7 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
         }
       >
         {detailTarget && (
-          <div className="space-y-4 text-xs">
+          <div className="space-y-4 text-xs max-h-[70vh] overflow-y-auto pr-1">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-4 border-b border-slate-200/75 dark:border-white/[0.07]">
               <div>
                 <span className="hms-label">Entrada</span>
@@ -1142,41 +1439,63 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
                 <p className="font-mono font-semibold">{formatCurrency(detailTarget.total_room_amount, settings)}</p>
               </div>
               <div>
-                <span className="hms-label">Sinal Pago</span>
-                <p className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                  {formatCurrency(detailTarget.deposit_paid, settings)}
-                </p>
+                <span className="hms-label">Pedido Recebido</span>
+                <p className="font-mono text-slate-600 dark:text-slate-300">{formatDateTimePT(detailTarget.created_at)}</p>
               </div>
             </div>
 
+            {!detailTarget.guest_id && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/40 text-amber-900 dark:text-amber-200">
+                <strong>Solicitante Online ainda não vinculado a Hóspede:</strong> ao confirmar esta reserva, o sistema verificará automaticamente se o cliente já possui cadastro ou criará um novo hóspede com origem <em>Reserva Online</em>.
+              </div>
+            )}
+
+            {detailTarget.rejection_reason && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/40 text-rose-800 dark:text-rose-200">
+                <strong>Motivo da Recusa:</strong> {detailTarget.rejection_reason}
+              </div>
+            )}
+            {detailTarget.cancellation_reason && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 text-amber-800 dark:text-amber-200">
+                <strong>Motivo do Cancelamento:</strong> {detailTarget.cancellation_reason}
+              </div>
+            )}
+
             <div>
-              <h4 className="hms-label mb-2">Hóspedes Associados</h4>
+              <h4 className="hms-label mb-2">Dados do Cliente / Hóspedes Associados</h4>
               <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
                 {(detailTarget.linked_guests && detailTarget.linked_guests.length > 0
                   ? detailTarget.linked_guests
                   : [
                       {
-                        id: detailTarget.guest_id,
+                        id: detailTarget.guest_id || 0,
                         guest_uid: detailTarget.guest_uid,
                         full_name: detailTarget.guest_name || '',
                         doc_type: detailTarget.guest_doc_type || 'BI',
                         doc_number: detailTarget.guest_doc || '',
                         phone: detailTarget.guest_phone || '',
                         is_primary: true,
-                        role: 'Responsável Principal',
+                        role: detailTarget.guest_id ? 'Responsável Principal' : 'Solicitante Online',
                       },
                     ]
-                ).map((lg) => (
-                  <div key={lg.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                ).map((lg, idx) => (
+                  <div key={`${lg.id}-${idx}`} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="font-semibold text-slate-900 dark:text-white">{lg.full_name}</span>
                       <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-white/[0.08]">
                         {lg.role}
                       </span>
+                      {lg.is_primary && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 space-x-2">
+                          <span>{detailTarget.guest_phone}</span>
+                          {detailTarget.guest_email && <span>· {detailTarget.guest_email}</span>}
+                          {detailTarget.guest_nationality && <span>· {detailTarget.guest_nationality}</span>}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-3 font-mono text-slate-500">
-                      <span>{lg.doc_number}</span>
-                      {onOpenGuest && (
+                      <span>{lg.doc_number || 'Sem doc.'}</span>
+                      {lg.id > 0 && onOpenGuest && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1194,10 +1513,65 @@ export const ReservationsModule: React.FC<ReservationsModuleProps> = ({
               </div>
             </div>
 
-            {detailTarget.notes && (
+            {(detailTarget.special_requests || detailTarget.notes) && (
               <div>
-                <span className="hms-label">Observações</span>
-                <p className="text-slate-600 dark:text-slate-300">{detailTarget.notes}</p>
+                <span className="hms-label">Observações &amp; Pedidos Especiais</span>
+                <p className="text-slate-600 dark:text-slate-300">{detailTarget.special_requests || detailTarget.notes}</p>
+              </div>
+            )}
+
+            {detailHistory.length > 0 && (
+              <div>
+                <h4 className="hms-label mb-2 flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-[#B3883F]" />
+                  Histórico de Confirmações &amp; Alterações
+                </h4>
+                <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                  {detailHistory.map((h) => (
+                    <div key={h.id} className="px-3.5 py-2 flex items-start justify-between gap-3">
+                      <div>
+                        <span className="font-semibold text-slate-900 dark:text-white">{h.action}</span>
+                        {h.actor_name && <span className="text-slate-400"> · por {h.actor_name}</span>}
+                        {h.details && <p className="text-slate-500 dark:text-slate-400 mt-0.5">{h.details}</p>}
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-400 shrink-0">{formatDateTimePT(h.created_at)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {detailNotifications.length > 0 && (
+              <div>
+                <h4 className="hms-label mb-2 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-[#B3883F]" />
+                  Registo de Notificações por E-mail
+                </h4>
+                <div className="border border-slate-200/80 dark:border-white/[0.07] rounded-lg divide-y divide-slate-100 dark:divide-white/[0.05]">
+                  {detailNotifications.map((n) => (
+                    <div key={n.id} className="px-3.5 py-2 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">{n.subject}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              n.status === 'Enviada'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : n.status === 'Falhada'
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                            }`}
+                          >
+                            {n.status}
+                          </span>
+                        </div>
+                        <p className="text-slate-500 mt-0.5">Para: {n.recipient_email || '—'}</p>
+                        {n.error_message && <p className="text-rose-600 dark:text-rose-400 mt-0.5">{n.error_message}</p>}
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-400 shrink-0">{formatDateTimePT(n.created_at)}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

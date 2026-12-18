@@ -106,6 +106,11 @@ export interface RoomCategory {
   default_beds: number;
   amenities: string[];
   image_url: string;
+  area_sqm?: number;
+  bed_type?: string;
+  included_services?: string[];
+  gallery?: string[];
+  conditions?: string;
 }
 
 export interface Room {
@@ -121,6 +126,10 @@ export interface Room {
   status: RoomStatus;
   features: string[];
   photo_url: string;
+  area_sqm?: number | null;
+  bed_type?: string;
+  public_description?: string;
+  gallery?: string[];
   notes: string;
   updated_at?: string;
 }
@@ -145,6 +154,7 @@ export interface Guest {
   preferences?: string;
   notes?: string;
   is_vip: boolean;
+  registration_source?: string;
   total_stays?: number;
   total_spent?: number;
   created_at: string;
@@ -153,6 +163,7 @@ export interface Guest {
 export type ReservationStatus =
   | 'Pendente'
   | 'Confirmada'
+  | 'Recusada'
   | 'Cancelada'
   | 'No-show'
   | 'Em hospedagem'
@@ -170,21 +181,56 @@ export interface LinkedGuest {
 }
 
 export type ReservationChannel = 'Presencial' | 'Telefone' | 'Online';
+export type BookingSource = 'Painel Administrativo' | 'Site Público';
+
+export interface ReservationHistoryEntry {
+  id: number;
+  reservation_id: number;
+  action: string;
+  previous_status: string;
+  new_status: string;
+  reason: string;
+  details: string;
+  actor_type: string;
+  actor_id?: number | null;
+  actor_name: string;
+  created_at: string;
+}
+
+export interface ReservationNotificationLog {
+  id: number;
+  reservation_id: number;
+  recipient_email: string;
+  recipient_name: string;
+  event_type: string;
+  channel: string;
+  subject: string;
+  body_preview: string;
+  status: 'Enviada' | 'Falhada' | 'Não configurada' | 'Pendente';
+  error_message: string;
+  sent_at?: string | null;
+  created_at: string;
+}
 
 export interface Reservation {
   id: number;
   code: string;
-  guest_id: number;
+  guest_id: number | null;
   guest_uid?: string;
   guest_name?: string;
   guest_phone?: string;
+  guest_email?: string;
   guest_doc_type?: string;
   guest_doc?: string;
   guest_nationality?: string;
+  guest_address?: string;
   room_id: number;
   room_number?: string;
   category_name?: string;
   channel: ReservationChannel;
+  booking_source?: BookingSource;
+  booking_group_code?: string;
+  rooms_requested?: number;
   check_in_date: string;
   check_out_date: string;
   actual_check_in?: string | null;
@@ -205,7 +251,22 @@ export interface Reservation {
   total_room_amount: number;
   charges_total?: number;
   notes: string;
+  special_requests?: string;
+  rejection_reason?: string;
+  cancellation_reason?: string;
+  reviewed_by?: string;
+  reviewed_at?: string | null;
+  confirmed_at?: string | null;
+  rejected_at?: string | null;
+  cancelled_at?: string | null;
   confirmation_sent_at?: string | null;
+  online_guest_name?: string;
+  online_guest_nationality?: string;
+  online_guest_doc_type?: string;
+  online_guest_doc_number?: string;
+  online_guest_phone?: string;
+  online_guest_email?: string;
+  online_guest_address?: string;
   created_by?: string;
   created_at: string;
 }
@@ -509,6 +570,17 @@ export interface BackupRecord {
   created_at: string;
 }
 
+export interface HotelPhotoItem {
+  title: string;
+  url: string;
+}
+
+export interface HotelServiceItem {
+  name: string;
+  description: string;
+  included: boolean;
+}
+
 export interface HotelSettings {
   id: number;
   hotel_name: string;
@@ -533,6 +605,74 @@ export interface HotelSettings {
   booking_rules: string;
   payment_methods: string[];
   auto_backup_hours: number;
+  hotel_tagline?: string;
+  hotel_description?: string;
+  whatsapp?: string;
+  city?: string;
+  country?: string;
+  hotel_photos?: HotelPhotoItem[];
+  hotel_services?: HotelServiceItem[];
+}
+
+export interface PublicHotelCategory {
+  id: number;
+  name: string;
+  description: string;
+  base_price: number;
+  max_capacity: number;
+  default_beds: number;
+  area_sqm: number;
+  bed_type: string;
+  amenities: string[];
+  included_services: string[];
+  image_url: string;
+  gallery: string[];
+  conditions: string;
+  total_rooms: number;
+  bookable_rooms: number;
+}
+
+export interface PublicRoomOption {
+  id: number;
+  number: string;
+  category_id: number;
+  category_name: string;
+  floor: number;
+  location_wing: string;
+  capacity: number;
+  beds: number;
+  area_sqm: number;
+  bed_type: string;
+  price_per_night: number;
+  features: string[];
+  included_services: string[];
+  photo_url: string;
+  gallery: string[];
+  description: string;
+  conditions: string;
+}
+
+export interface PublicAvailabilityCategory {
+  category_id: number;
+  category_name: string;
+  description: string;
+  base_price: number;
+  nightly_rate_min: number;
+  nightly_rate_max: number;
+  max_capacity: number;
+  default_beds: number;
+  area_sqm: number;
+  bed_type: string;
+  amenities: string[];
+  included_services: string[];
+  image_url: string;
+  gallery: string[];
+  conditions: string;
+  available_count: number;
+  can_fulfill_request: boolean;
+  nights: number;
+  estimated_total: number;
+  available_rooms: PublicRoomOption[];
 }
 
 export interface NotificationItem {

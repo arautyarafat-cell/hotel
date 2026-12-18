@@ -593,10 +593,10 @@ export const ReceptionModule: React.FC<ReceptionModuleProps> = ({
                       <div className="flex-1 min-w-0 p-5 sm:px-6 sm:py-[22px] flex flex-col gap-[18px]">
                         <div className="flex flex-wrap justify-between items-start gap-2.5">
                           <div className="flex flex-col gap-1">
-                            {onOpenGuest ? (
+                            {onOpenGuest && r.guest_id ? (
                               <button
                                 type="button"
-                                onClick={() => onOpenGuest(r.guest_id)}
+                                onClick={() => onOpenGuest(r.guest_id!)}
                                 className="text-left text-[22px] font-semibold tracking-[-0.01em] text-[#14213A] dark:text-white hover:text-[#8A6420] dark:hover:text-[#D1AC66] leading-tight cursor-pointer"
                               >
                                 {r.guest_name}
@@ -610,13 +610,20 @@ export const ReceptionModule: React.FC<ReceptionModuleProps> = ({
                               {[r.guest_doc, r.guest_phone, r.code].filter(Boolean).join(' · ')}
                             </span>
                           </div>
-                          <span
-                            className={`px-3 py-1.5 rounded-full text-[13px] font-semibold shrink-0 ${getStatusPillClass(
-                              r.status,
-                            )}`}
-                          >
-                            {r.status}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {(r.channel === 'Online' || r.booking_source === 'Site Público') && (
+                              <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">
+                                Online
+                              </span>
+                            )}
+                            <span
+                              className={`px-3 py-1.5 rounded-full text-[13px] font-semibold shrink-0 ${getStatusPillClass(
+                                r.status,
+                              )}`}
+                            >
+                              {r.status}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap gap-x-12 gap-y-5 items-start">

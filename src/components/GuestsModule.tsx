@@ -404,6 +404,11 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[15px] font-bold truncate">{g.full_name}</span>
+                        {g.registration_source === 'Reserva Online' && (
+                          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 text-[10px] font-bold">
+                            Reserva Online
+                          </span>
+                        )}
                         {vip && (
                           <span className="px-2 py-0.5 rounded-full bg-[#F6EDD9] text-[#855F17] dark:bg-[#33291A] dark:text-[#E0BD74] text-[10px] font-extrabold tracking-[0.08em]">
                             VIP
@@ -769,6 +774,10 @@ export const GuestsModule: React.FC<GuestsModuleProps> = ({
               <div>
                 <span className="hms-label">Preferências</span>
                 <p className="font-medium">{detailData.guest.preferences || 'Padrão'}</p>
+              </div>
+              <div>
+                <span className="hms-label">Origem do Cadastro</span>
+                <p className="font-medium">{detailData.guest.registration_source || 'Presencial'}</p>
               </div>
             </div>
 

@@ -19,10 +19,44 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [categories, setCategories] = useState<RoomCategory[]>([]);
   const [editingCat, setEditingCat] = useState<RoomCategory | null>(null);
-  const [newCat, setNewCat] = useState({ name: '', base_price: 75000, max_capacity: 2, default_beds: 1 });
+  const [newCat, setNewCat] = useState({
+    name: '',
+    base_price: 75000,
+    max_capacity: 2,
+    default_beds: 1,
+    area_sqm: 28,
+    bed_type: 'Cama Queen',
+    description: '',
+    amenitiesText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
+    includedServicesText: 'Pequeno-almoço incluído, Limpeza diária',
+  });
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [newPhoto, setNewPhoto] = useState({ title: '', url: '' });
+  const [uploadingGalleryPhoto, setUploadingGalleryPhoto] = useState(false);
+  const [newService, setNewService] = useState({ name: '', description: '', included: false });
+
+  const handleGalleryPhotoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    setUploadingGalleryPhoto(true);
+    try {
+      const uploaded = await uploadMediaFile(file, 'facilities');
+      const nextPhotos = [
+        ...(form.hotel_photos || []),
+        { title: newPhoto.title.trim() || file.name.replace(/\.[^.]+$/, ''), url: uploaded.ref },
+      ];
+      setForm((prev) => ({ ...prev, hotel_photos: nextPhotos }));
+      setNewPhoto({ title: '', url: '' });
+      onNotify('success', 'Fotografia adicionada à galeria. Clique em "Guardar Configurações" para publicar.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao carregar fotografia.');
+    } finally {
+      setUploadingGalleryPhoto(false);
+    }
+  };
 
   const handleLogoUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
@@ -131,15 +165,36 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
     e.preventDefault();
     if (!newCat.name.trim()) return;
     try {
+      const payload = {
+        name: newCat.name,
+        base_price: newCat.base_price,
+        max_capacity: newCat.max_capacity,
+        default_beds: newCat.default_beds,
+        area_sqm: newCat.area_sqm,
+        bed_type: newCat.bed_type,
+        description: newCat.description,
+        amenities: newCat.amenitiesText.split(',').map((s) => s.trim()).filter(Boolean),
+        included_services: newCat.includedServicesText.split(',').map((s) => s.trim()).filter(Boolean),
+      };
       if (editingCat) {
-        await apiFetch(`/api/room-categories/${editingCat.id}`, { method: 'PUT', body: JSON.stringify(newCat) });
+        await apiFetch(`/api/room-categories/${editingCat.id}`, { method: 'PUT', body: JSON.stringify(payload) });
         onNotify('success', `Categoria "${newCat.name}" atualizada.`);
         setEditingCat(null);
       } else {
-        await apiFetch('/api/room-categories', { method: 'POST', body: JSON.stringify(newCat) });
+        await apiFetch('/api/room-categories', { method: 'POST', body: JSON.stringify(payload) });
         onNotify('success', `Categoria "${newCat.name}" adicionada.`);
       }
-      setNewCat({ name: '', base_price: 75000, max_capacity: 2, default_beds: 1 });
+      setNewCat({
+        name: '',
+        base_price: 75000,
+        max_capacity: 2,
+        default_beds: 1,
+        area_sqm: 28,
+        bed_type: 'Cama Queen',
+        description: '',
+        amenitiesText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
+        includedServicesText: 'Pequeno-almoço incluído, Limpeza diária',
+      });
       await loadExtras();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Erro ao guardar categoria.');
@@ -152,7 +207,17 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
       onNotify('success', `Categoria "${c.name}" eliminada.`);
       if (editingCat?.id === c.id) {
         setEditingCat(null);
-        setNewCat({ name: '', base_price: 75000, max_capacity: 2, default_beds: 1 });
+        setNewCat({
+          name: '',
+          base_price: 75000,
+          max_capacity: 2,
+          default_beds: 1,
+          area_sqm: 28,
+          bed_type: 'Cama Queen',
+          description: '',
+          amenitiesText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
+          includedServicesText: 'Pequeno-almoço incluído, Limpeza diária',
+        });
       }
       await loadExtras();
     } catch (err) {
@@ -358,19 +423,226 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
               <textarea rows={2} value={form.cancellation_policy} onChange={(e) => setForm({ ...form, cancellation_policy: e.target.value })} className="hms-input" />
             </div>
           </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-white/[0.06]">
+            <div>
+              <label className="hms-label">Slogan (Site Público)</label>
+              <input
+                type="text"
+                value={form.hotel_tagline || ''}
+                onChange={(e) => setForm({ ...form, hotel_tagline: e.target.value })}
+                placeholder="Ex.: Hospitalidade de Excelência à Beira da Baía"
+                className="hms-input"
+              />
+            </div>
+            <div>
+              <label className="hms-label">WhatsApp (Site Público)</label>
+              <input
+                type="text"
+                value={form.whatsapp || ''}
+                onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
+                placeholder="+244 923..."
+                className="hms-input font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="hms-label">Cidade</label>
+                <input
+                  type="text"
+                  value={form.city || ''}
+                  onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  className="hms-input"
+                />
+              </div>
+              <div>
+                <label className="hms-label">País</label>
+                <input
+                  type="text"
+                  value={form.country || ''}
+                  onChange={(e) => setForm({ ...form, country: e.target.value })}
+                  className="hms-input"
+                />
+              </div>
+            </div>
+            <div className="md:col-span-3">
+              <label className="hms-label">Apresentação do Hotel (Site Público)</label>
+              <textarea
+                rows={2}
+                value={form.hotel_description || ''}
+                onChange={(e) => setForm({ ...form, hotel_description: e.target.value })}
+                placeholder="Texto institucional apresentado na página inicial do site público..."
+                className="hms-input"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+            {/* Hotel Photos Gallery Manager */}
+            <div className="space-y-2.5">
+              <label className="hms-label">Galeria de Fotos do Hotel (Site Público)</label>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {(form.hotel_photos || []).map((ph, idx) => (
+                  <div
+                    key={`${ph.url}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] text-xs"
+                  >
+                    <span className="truncate font-medium">{ph.title}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          hotel_photos: (prev.hotel_photos || []).filter((_, i) => i !== idx),
+                        }))
+                      }
+                      className="text-slate-400 hover:text-rose-600 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2 items-center">
+                <input
+                  type="text"
+                  placeholder="Título da foto (ex.: Piscina)"
+                  value={newPhoto.title}
+                  onChange={(e) => setNewPhoto((p) => ({ ...p, title: e.target.value }))}
+                  className="hms-input text-xs flex-1 min-w-[130px]"
+                />
+                <input
+                  type="text"
+                  placeholder="URL / caminho (ou carregue)"
+                  value={newPhoto.url}
+                  onChange={(e) => setNewPhoto((p) => ({ ...p, url: e.target.value }))}
+                  className="hms-input text-xs font-mono flex-1 min-w-[130px]"
+                />
+                <label className="hms-btn-secondary py-2 text-xs cursor-pointer">
+                  <ImagePlus className="w-3.5 h-3.5 text-[#B3883F]" />
+                  {uploadingGalleryPhoto ? '...' : 'Upload'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    disabled={uploadingGalleryPhoto}
+                    onChange={handleGalleryPhotoUpload}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newPhoto.url.trim()) return;
+                    setForm((prev) => ({
+                      ...prev,
+                      hotel_photos: [
+                        ...(prev.hotel_photos || []),
+                        { title: newPhoto.title.trim() || 'Instalações do Hotel', url: newPhoto.url.trim() },
+                      ],
+                    }));
+                    setNewPhoto({ title: '', url: '' });
+                  }}
+                  className="hms-btn-secondary py-2 text-xs"
+                >
+                  Adicionar
+                </button>
+              </div>
+            </div>
+
+            {/* Hotel Services Manager */}
+            <div className="space-y-2.5">
+              <label className="hms-label">Serviços Adicionais &amp; Regalias (Site Público)</label>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {(form.hotel_services || []).map((srv, idx) => (
+                  <div
+                    key={`${srv.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium truncate block">
+                        {srv.name}{' '}
+                        <span className="text-[10px] text-slate-400">
+                          ({srv.included ? 'Incluído' : 'Adicional'})
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          hotel_services: (prev.hotel_services || []).filter((_, i) => i !== idx),
+                        }))
+                      }
+                      className="text-slate-400 hover:text-rose-600 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center">
+                <input
+                  type="text"
+                  placeholder="Nome do serviço"
+                  value={newService.name}
+                  onChange={(e) => setNewService((s) => ({ ...s, name: e.target.value }))}
+                  className="sm:col-span-2 hms-input text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Breve descrição"
+                  value={newService.description}
+                  onChange={(e) => setNewService((s) => ({ ...s, description: e.target.value }))}
+                  className="sm:col-span-2 hms-input text-xs"
+                />
+                <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newService.included}
+                    onChange={(e) => setNewService((s) => ({ ...s, included: e.target.checked }))}
+                  />
+                  Incluído
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newService.name.trim()) return;
+                    setForm((prev) => ({
+                      ...prev,
+                      hotel_services: [
+                        ...(prev.hotel_services || []),
+                        {
+                          name: newService.name.trim(),
+                          description: newService.description.trim(),
+                          included: newService.included,
+                        },
+                      ],
+                    }));
+                    setNewService({ name: '', description: '', included: false });
+                  }}
+                  className="hms-btn-secondary py-2 text-xs"
+                >
+                  Adicionar
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </form>
 
       {/* Room Categories Quick Manager */}
       <div className="hms-surface p-6 space-y-4">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Tipologias de Quartos</h3>
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Tipologias de Quartos (Sincronizadas com Site Público)</h3>
         <div className="divide-y divide-slate-100 dark:divide-white/[0.05] text-xs">
           {categories.map((c) => (
             <div key={c.id} className="py-2.5 flex items-center justify-between gap-3 tabular-nums">
-              <span className="font-semibold text-slate-900 dark:text-white">{c.name}</span>
+              <div>
+                <span className="font-semibold text-slate-900 dark:text-white">{c.name}</span>
+                {c.description && <p className="text-[11px] text-slate-400 truncate max-w-md">{c.description}</p>}
+              </div>
               <div className="flex items-center gap-3">
                 <span className="font-mono text-slate-500">
-                  {c.base_price.toLocaleString('pt-PT')} {form.currency} · {c.max_capacity} hósp. · {c.default_beds} cama(s)
+                  {c.base_price.toLocaleString('pt-PT')} {form.currency} · {c.area_sqm || 28}m² · {c.max_capacity} hósp. · {c.default_beds} cama(s)
                 </span>
                 <button
                   type="button"
@@ -381,6 +653,11 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
                       base_price: c.base_price,
                       max_capacity: c.max_capacity,
                       default_beds: c.default_beds || 1,
+                      area_sqm: c.area_sqm || 28,
+                      bed_type: c.bed_type || 'Cama Queen',
+                      description: c.description || '',
+                      amenitiesText: (c.amenities || []).join(', '),
+                      includedServicesText: (c.included_services || []).join(', '),
                     });
                   }}
                   className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
@@ -405,16 +682,31 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({ settings, onUpda
           <input type="number" placeholder="Preço base" value={newCat.base_price} onChange={(e) => setNewCat({ ...newCat, base_price: Number(e.target.value) })} className="hms-input font-mono text-xs" />
           <input type="number" min={1} placeholder="Capacidade" value={newCat.max_capacity} onChange={(e) => setNewCat({ ...newCat, max_capacity: Number(e.target.value) })} className="hms-input font-mono text-xs" />
           <input type="number" min={1} placeholder="Camas" value={newCat.default_beds} onChange={(e) => setNewCat({ ...newCat, default_beds: Number(e.target.value) })} className="hms-input font-mono text-xs" />
-          <div className="flex gap-1.5">
+          <input type="number" min={10} placeholder="Área m²" value={newCat.area_sqm} onChange={(e) => setNewCat({ ...newCat, area_sqm: Number(e.target.value) })} className="hms-input font-mono text-xs" />
+          <input type="text" placeholder="Tipo de cama" value={newCat.bed_type} onChange={(e) => setNewCat({ ...newCat, bed_type: e.target.value })} className="col-span-2 hms-input text-xs" />
+          <input type="text" placeholder="Comodidades (vírgulas)" value={newCat.amenitiesText} onChange={(e) => setNewCat({ ...newCat, amenitiesText: e.target.value })} className="col-span-2 hms-input text-xs" />
+          <input type="text" placeholder="Serviços incluídos (vírgulas)" value={newCat.includedServicesText} onChange={(e) => setNewCat({ ...newCat, includedServicesText: e.target.value })} className="col-span-2 hms-input text-xs" />
+          <input type="text" placeholder="Descrição detalhada da tipologia" value={newCat.description} onChange={(e) => setNewCat({ ...newCat, description: e.target.value })} className="col-span-4 hms-input text-xs" />
+          <div className="col-span-2 flex gap-1.5">
             <button type="submit" className="hms-btn-primary py-2 flex-1">
-              {editingCat ? 'Atualizar' : 'Adicionar'}
+              {editingCat ? 'Atualizar Categoria' : 'Adicionar Categoria'}
             </button>
             {editingCat && (
               <button
                 type="button"
                 onClick={() => {
                   setEditingCat(null);
-                  setNewCat({ name: '', base_price: 75000, max_capacity: 2, default_beds: 1 });
+                  setNewCat({
+                    name: '',
+                    base_price: 75000,
+                    max_capacity: 2,
+                    default_beds: 1,
+                    area_sqm: 28,
+                    bed_type: 'Cama Queen',
+                    description: '',
+                    amenitiesText: 'Wi-Fi Fibra, Ar Condicionado, TV 4K',
+                    includedServicesText: 'Pequeno-almoço incluído, Limpeza diária',
+                  });
                 }}
                 className="hms-btn-secondary py-2 px-2.5"
               >

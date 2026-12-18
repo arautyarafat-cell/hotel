@@ -59,6 +59,277 @@ export async function findDuplicateGuest(
   return null;
 }
 
+export interface OnlineGuestPayload {
+  full_name: string;
+  nationality?: string;
+  doc_type?: string;
+  doc_number?: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  country?: string;
+  city?: string;
+  special_requests?: string;
+}
+
+export async function findMatchingGuestForOnlineBooking(
+  executor: DbExecutor,
+  params: OnlineGuestPayload,
+): Promise<{
+  guest: {
+    id: number;
+    guest_uid: string;
+    full_name: string;
+    doc_type: string;
+    doc_number: string;
+    phone: string;
+    email: string;
+    nationality: string;
+    address: string;
+    country: string;
+    city: string;
+  };
+  matchedBy: 'doc_number' | 'email' | 'phone_and_name';
+} | null> {
+  const normDoc = normalizeDocNumber(params.doc_number || '');
+  if (normDoc) {
+    const byDoc = await executor.get<{
+      id: number;
+      guest_uid: string;
+      full_name: string;
+      doc_type: string;
+      doc_number: string;
+      phone: string;
+      email: string;
+      nationality: string;
+      address: string;
+      country: string;
+      city: string;
+    }>(
+      `SELECT id, guest_uid, full_name, doc_type, doc_number, phone, email, nationality, address, country, city
+       FROM guests
+       WHERE upper(regexp_replace(trim(doc_number), '\s+', '', 'g')) = $1
+       LIMIT 1`,
+      [normDoc],
+    );
+    if (byDoc) {
+      return { guest: byDoc, matchedBy: 'doc_number' };
+    }
+  }
+
+  const normEmail = (params.email || '').trim().toLowerCase();
+  if (normEmail) {
+    const byEmail = await executor.get<{
+      id: number;
+      guest_uid: string;
+      full_name: string;
+      doc_type: string;
+      doc_number: string;
+      phone: string;
+      email: string;
+      nationality: string;
+      address: string;
+      country: string;
+      city: string;
+    }>(
+      `SELECT id, guest_uid, full_name, doc_type, doc_number, phone, email, nationality, address, country, city
+       FROM guests
+       WHERE lower(trim(email)) = $1 AND trim(email) <> ''
+       LIMIT 1`,
+      [normEmail],
+    );
+    if (byEmail) {
+      return { guest: byEmail, matchedBy: 'email' };
+    }
+  }
+
+  const phoneDigits = normalizePhone(params.phone || '').replace(/\D/g, '');
+  const normName = (params.full_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (phoneDigits.length >= 7 && normName) {
+    const byPhoneName = await executor.get<{
+      id: number;
+      guest_uid: string;
+      full_name: string;
+      doc_type: string;
+      doc_number: string;
+      phone: string;
+      email: string;
+      nationality: string;
+      address: string;
+      country: string;
+      city: string;
+    }>(
+      `SELECT id, guest_uid, full_name, doc_type, doc_number, phone, email, nationality, address, country, city
+       FROM guests
+       WHERE regexp_replace(phone, '[^0-9]', '', 'g') = $1
+         AND lower(regexp_replace(trim(full_name), '\s+', ' ', 'g')) = $2
+       LIMIT 1`,
+      [phoneDigits, normName],
+    );
+    if (byPhoneName) {
+      return { guest: byPhoneName, matchedBy: 'phone_and_name' };
+    }
+  }
+
+  return null;
+}
+
+export async function resolveOrCreateGuestForReservation(
+  tx: DbExecutor,
+  resRow: {
+    id: number;
+    guest_id: number | null;
+    online_guest_name: string;
+    online_guest_nationality: string;
+    online_guest_doc_type: string;
+    online_guest_doc_number: string;
+    online_guest_phone: string;
+    online_guest_email: string;
+    online_guest_address: string;
+    online_guest_country: string;
+    online_guest_city: string;
+    special_requests?: string;
+  },
+): Promise<{
+  guestId: number;
+  guestUid: string;
+  action: 'already_linked' | 'reused_existing' | 'created_new';
+  matchedBy: 'doc_number' | 'email' | 'phone_and_name' | null;
+}> {
+  if (resRow.guest_id) {
+    const existing = await tx.get<{ id: number; guest_uid: string }>(
+      `SELECT id, guest_uid FROM guests WHERE id = $1`,
+      [resRow.guest_id],
+    );
+    if (existing) {
+      await syncReservationGuests(tx, resRow.id, existing.id, []);
+      return { guestId: existing.id, guestUid: existing.guest_uid, action: 'already_linked', matchedBy: null };
+    }
+  }
+
+  const fullName = (resRow.online_guest_name || '').trim();
+  const phone = (resRow.online_guest_phone || '').trim();
+  if (!fullName || !phone) {
+    throw new HttpError(400, 'Dados do hóspede insuficientes na reserva online para associar ao cadastro.');
+  }
+
+  const payload: OnlineGuestPayload = {
+    full_name: fullName,
+    nationality: (resRow.online_guest_nationality || '').trim() || 'Angolana',
+    doc_type: (resRow.online_guest_doc_type || '').trim() || 'BI',
+    doc_number: (resRow.online_guest_doc_number || '').trim(),
+    phone,
+    email: (resRow.online_guest_email || '').trim().toLowerCase(),
+    address: (resRow.online_guest_address || '').trim(),
+    country: (resRow.online_guest_country || '').trim() || 'Angola',
+    city: (resRow.online_guest_city || '').trim() || 'Luanda',
+    special_requests: (resRow.special_requests || '').trim(),
+  };
+
+  const match = await findMatchingGuestForOnlineBooking(tx, payload);
+  if (match) {
+    const g = match.guest;
+    const canFillDoc = !normalizeDocNumber(g.doc_number) && Boolean(normalizeDocNumber(payload.doc_number || ''));
+    const nextDocType = canFillDoc ? payload.doc_type || g.doc_type : g.doc_type;
+    const nextDocNumber = canFillDoc ? payload.doc_number || '' : g.doc_number;
+
+    await tx.run(
+      `UPDATE guests
+       SET
+         doc_type = $1,
+         doc_number = $2,
+         email = CASE WHEN trim(COALESCE(email, '')) = '' AND $3 <> '' THEN $3 ELSE email END,
+         nationality = CASE WHEN trim(COALESCE(nationality, '')) = '' AND $4 <> '' THEN $4 ELSE nationality END,
+         address = CASE WHEN trim(COALESCE(address, '')) = '' AND $5 <> '' THEN $5 ELSE address END,
+         country = CASE WHEN trim(COALESCE(country, '')) = '' AND $6 <> '' THEN $6 ELSE country END,
+         city = CASE WHEN trim(COALESCE(city, '')) = '' AND $7 <> '' THEN $7 ELSE city END
+       WHERE id = $8`,
+      [
+        nextDocType,
+        nextDocNumber,
+        payload.email || '',
+        payload.nationality || '',
+        payload.address || '',
+        payload.country || '',
+        payload.city || '',
+        g.id,
+      ],
+    );
+
+    await tx.run(`UPDATE reservations SET guest_id = $1 WHERE id = $2`, [g.id, resRow.id]);
+    await syncReservationGuests(tx, resRow.id, g.id, []);
+    return {
+      guestId: g.id,
+      guestUid: g.guest_uid,
+      action: 'reused_existing',
+      matchedBy: match.matchedBy,
+    };
+  }
+
+  const inserted = await tx.get<{ id: number; guest_uid: string }>(
+    `INSERT INTO guests (
+       full_name, photo_url, gender, birth_date, nationality, doc_type, doc_number,
+       phone, whatsapp, email, address, country, city, preferences, notes, is_vip, registration_source
+     ) VALUES ($1, '', '', '', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '', 0, 'Reserva Online')
+     RETURNING id, guest_uid`,
+    [
+      payload.full_name,
+      payload.nationality || 'Angolana',
+      payload.doc_type || 'BI',
+      payload.doc_number || '',
+      payload.phone,
+      payload.phone,
+      payload.email || '',
+      payload.address || '',
+      payload.country || 'Angola',
+      payload.city || 'Luanda',
+      payload.special_requests || '',
+    ],
+  );
+  const newGuestId = Number(inserted!.id);
+  await tx.run(`UPDATE reservations SET guest_id = $1 WHERE id = $2`, [newGuestId, resRow.id]);
+  await syncReservationGuests(tx, resRow.id, newGuestId, []);
+  return {
+    guestId: newGuestId,
+    guestUid: inserted!.guest_uid,
+    action: 'created_new',
+    matchedBy: null,
+  };
+}
+
+export async function recordReservationHistory(
+  executor: DbExecutor,
+  entry: {
+    reservationId: number;
+    action: string;
+    previousStatus?: string;
+    newStatus?: string;
+    reason?: string;
+    details?: string;
+    actorType?: 'Cliente Online' | 'Funcionário' | 'Sistema';
+    actorId?: number | null;
+    actorName?: string;
+  },
+): Promise<void> {
+  await executor.run(
+    `INSERT INTO reservation_history (
+       reservation_id, action, previous_status, new_status, reason, details, actor_type, actor_id, actor_name, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      entry.reservationId,
+      entry.action,
+      entry.previousStatus || '',
+      entry.newStatus || '',
+      entry.reason || '',
+      entry.details || '',
+      entry.actorType || 'Sistema',
+      entry.actorId ?? null,
+      entry.actorName || '',
+      new Date().toISOString(),
+    ],
+  );
+}
+
 export async function syncReservationGuests(
   tx: DbExecutor,
   reservationId: number,

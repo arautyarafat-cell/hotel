@@ -9,6 +9,7 @@ import {
   ClipboardList,
   CreditCard,
   DoorOpen,
+  Globe,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -34,6 +35,9 @@ import { sanitizeImageUrl } from './lib/format';
 import { clearStorageUrlCache } from './lib/storageClient';
 import { hasServicesOperationsAccess, type AuthUser, type HotelSettings, type NotificationItem } from './types/hms';
 
+const PublicBookingSite = lazy(() =>
+  import('./components/PublicBookingSite').then((m) => ({ default: m.PublicBookingSite })),
+);
 const BillingModule = lazy(() => import('./components/BillingModule').then((m) => ({ default: m.BillingModule })));
 const DashboardModule = lazy(() => import('./components/DashboardModule').then((m) => ({ default: m.DashboardModule })));
 const EmployeesModule = lazy(() => import('./components/EmployeesModule').then((m) => ({ default: m.EmployeesModule })));
@@ -76,7 +80,17 @@ type ModuleId =
   | 'users'
   | 'settings';
 
+function resolveInitialRouteMode(): 'public' | 'admin' {
+  if (typeof window === 'undefined') return 'public';
+  const p = window.location.pathname.toLowerCase();
+  if (p.startsWith('/admin') || p.startsWith('/login') || p.startsWith('/painel') || p.startsWith('/hms')) {
+    return 'admin';
+  }
+  return 'public';
+}
+
 export default function App() {
+  const [routeMode, setRouteMode] = useState<'public' | 'admin'>(resolveInitialRouteMode);
   const [bootLoading, setBootLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hotelNameBoot, setHotelNameBoot] = useState('Aurelia HMS');
@@ -120,17 +134,46 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
+    const onPopState = () => {
+      setRouteMode(resolveInitialRouteMode());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const switchRouteMode = (mode: 'public' | 'admin') => {
+    const targetPath = mode === 'admin' ? '/admin' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setRouteMode(mode);
+  };
+
+  useEffect(() => {
+    if (routeMode !== 'admin') {
+      setBootLoading(false);
+      return;
+    }
+    if (user && settings) {
+      setBootLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setBootLoading(true);
     (async () => {
       try {
         const res = await apiFetch<{ needsSetup: boolean; hotelName: string; logoUrl?: string }>('/api/auth/status');
+        if (cancelled) return;
         setNeedsSetup(res.needsSetup);
         setHotelNameBoot(res.hotelName);
         setHotelLogoBoot(res.logoUrl || '');
         if (!res.needsSetup) {
           try {
             const me = await apiFetch<{ user: AuthUser }>('/api/auth/me');
-            setUser(me.user);
-            await loadWorkspaceData();
+            if (!cancelled) {
+              setUser(me.user);
+              await loadWorkspaceData();
+            }
           } catch {
             // No active session cookie; stay on AuthScreen
           }
@@ -138,10 +181,13 @@ export default function App() {
       } catch {
         // Ignore boot network errors; AuthScreen remains reachable
       } finally {
-        setBootLoading(false);
+        if (!cancelled) setBootLoading(false);
       }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [routeMode]);
 
   const loadWorkspaceData = async () => {
     try {
@@ -187,6 +233,24 @@ export default function App() {
     );
   }
 
+  if (routeMode === 'public') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#FAF9F5] dark:bg-[#060B14] text-xs uppercase tracking-[0.2em] text-slate-400">
+            A carregar portal do hotel...
+          </div>
+        }
+      >
+        <PublicBookingSite
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((d) => !d)}
+          onNavigateAdmin={() => switchRouteMode('admin')}
+        />
+      </Suspense>
+    );
+  }
+
   if (!user || !settings) {
     return (
       <AuthScreen
@@ -196,6 +260,7 @@ export default function App() {
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
         onAuthenticated={handleAuthenticated}
+        onBackToPublic={() => switchRouteMode('public')}
       />
     );
   }
@@ -513,6 +578,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => switchRouteMode('public')}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-white/80 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.1] transition-colors cursor-pointer"
+              title="Abrir Site Público de Reservas"
+            >
+              <Globe className="w-3.5 h-3.5 text-[#B3883F] dark:text-[#D1AC66]" />
+              Site Público
+            </button>
             <button
               type="button"
               onClick={() => navigateTo('notifications')}

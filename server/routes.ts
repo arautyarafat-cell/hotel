@@ -33,12 +33,16 @@ import {
   withTransaction,
   type DbExecutor,
 } from './db.ts';
+import { dispatchReservationEmail, type ReservationEmailEvent } from './emailService.ts';
 import {
   ensureRegistrationCardForStay,
   findDuplicateGuest,
+  recordReservationHistory,
+  resolveOrCreateGuestForReservation,
   syncReservationGuests,
   syncStayGuests,
 } from './hotelIntegration.ts';
+import { getStorageProvider, parseStorageRef } from './storage/index.ts';
 import { hasServicesOperationsAccess, type NotificationItem, type UserPermissions, type UserRole } from '../src/types/hms.ts';
 
 const SERVICES_OPERATIONS_MODULES = new Set([
@@ -123,10 +127,19 @@ export function registerCoreRoutes(app: Express): void {
         `SELECT hotel_name, logo_url, currency, timezone FROM hotel_settings WHERE id = 1`,
       );
       const rawLogo = typeof settings?.logo_url === 'string' ? settings.logo_url.trim() : '';
-      const publicLogo =
-        rawLogo && !rawLogo.startsWith('storage://private/')
-          ? sanitizeImageDataOrUrl(rawLogo, '')
-          : '';
+      let publicLogo = '';
+      if (rawLogo.startsWith('storage://public/')) {
+        const parsed = parseStorageRef(rawLogo);
+        if (parsed && parsed.visibility === 'public') {
+          try {
+            publicLogo = await getStorageProvider().getFileUrl('public', parsed.key);
+          } catch {
+            publicLogo = `/api/storage/public/${parsed.key}`;
+          }
+        }
+      } else if (rawLogo && !rawLogo.startsWith('storage://private/')) {
+        publicLogo = sanitizeImageDataOrUrl(rawLogo, '');
+      }
       res.json({
         needsSetup: (countRow?.c ?? 0) === 0,
         hotelName: settings?.hotel_name || 'Aurelia HMS',
@@ -454,6 +467,7 @@ export function registerCoreRoutes(app: Express): void {
       checkInsToday,
       checkOutsToday,
       recentRes,
+      pendingOnlineRows,
       pendingInvoices,
       overdueBills,
       maintRooms,
@@ -462,8 +476,8 @@ export function registerCoreRoutes(app: Express): void {
       birthdays,
     ] = await Promise.all([
       db.all<{ code: string; full_name: string; room_number: string }>(
-        `SELECT r.code, g.full_name, rm.number as room_number FROM reservations r
-         JOIN guests g ON g.id = r.guest_id JOIN rooms rm ON rm.id = r.room_id
+        `SELECT r.code, COALESCE(g.full_name, r.online_guest_name) as full_name, rm.number as room_number FROM reservations r
+         LEFT JOIN guests g ON g.id = r.guest_id JOIN rooms rm ON rm.id = r.room_id
          WHERE r.check_in_date = $1 AND r.status IN ('Pendente', 'Confirmada')`,
         [today],
       ),
@@ -477,8 +491,16 @@ export function registerCoreRoutes(app: Express): void {
         [today],
       ),
       db.all<{ code: string; status: string; full_name: string; created_at: string }>(
-        `SELECT r.code, r.status, g.full_name, r.created_at FROM reservations r
-         JOIN guests g ON g.id = r.guest_id WHERE r.status IN ('Pendente', 'Cancelada') ORDER BY r.id DESC LIMIT 4`,
+        `SELECT r.code, r.status, COALESCE(g.full_name, r.online_guest_name) as full_name, r.created_at FROM reservations r
+         LEFT JOIN guests g ON g.id = r.guest_id WHERE r.status IN ('Pendente', 'Cancelada') ORDER BY r.id DESC LIMIT 4`,
+      ),
+      db.all<{ code: string; full_name: string; room_number: string; check_in_date: string; created_at: string }>(
+        `SELECT r.code, COALESCE(g.full_name, r.online_guest_name) as full_name, rm.number as room_number, r.check_in_date, r.created_at
+         FROM reservations r
+         LEFT JOIN guests g ON g.id = r.guest_id
+         JOIN rooms rm ON rm.id = r.room_id
+         WHERE r.status = 'Pendente' AND (r.channel = 'Online' OR r.booking_source = 'Site Público')
+         ORDER BY r.id DESC LIMIT 10`,
       ),
       db.all<{ doc_number: string; total_amount: number; paid_amount: number; issue_date: string }>(
         `SELECT doc_number, total_amount, paid_amount, issue_date FROM invoices WHERE status IN ('Pendente', 'Parcial') ORDER BY id DESC LIMIT 5`,
@@ -524,6 +546,21 @@ export function registerCoreRoutes(app: Express): void {
         description: `Reserva ${c.code} · Quarto ${c.room_number}`,
         targetModule: 'reception',
         timestamp: today,
+      });
+    }
+
+    if (pendingOnlineRows.length > 0) {
+      alerts.push({
+        id: `online-pending-summary-${pendingOnlineRows.length}`,
+        category: 'Reservas Online Pendentes',
+        severity: 'warning',
+        title: `${pendingOnlineRows.length} pedido(s) de reserva online aguardam aprovação`,
+        description: pendingOnlineRows
+          .slice(0, 3)
+          .map((p) => `${p.code} (${p.full_name})`)
+          .join(' · '),
+        targetModule: 'reservations',
+        timestamp: pendingOnlineRows[0].created_at,
       });
     }
 
@@ -887,6 +924,8 @@ export function registerCoreRoutes(app: Express): void {
         categories: rows.map((r) => ({
           ...r,
           amenities: parseJson<string[]>(r.amenities_json as string, []),
+          included_services: parseJson<string[]>(r.included_services_json as string, []),
+          gallery: parseJson<string[]>(r.gallery_json as string, []),
         })),
       });
     }),
@@ -897,7 +936,20 @@ export function registerCoreRoutes(app: Express): void {
     requireAuth,
     requirePermission('settings'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const { name, description, base_price, max_capacity, default_beds, amenities, image_url } = req.body;
+      const {
+        name,
+        description,
+        base_price,
+        max_capacity,
+        default_beds,
+        amenities,
+        image_url,
+        area_sqm,
+        bed_type,
+        included_services,
+        gallery,
+        conditions,
+      } = req.body;
       if (!name?.trim() || base_price === undefined || base_price === null) {
         res.status(400).json({ error: 'Nome da categoria e preço base são obrigatórios.' });
         return;
@@ -905,9 +957,10 @@ export function registerCoreRoutes(app: Express): void {
       const price = parsePositiveNumber(base_price, 'Preço base');
       const maxCap = Math.max(1, Math.round(parseNonNegativeNumber(max_capacity, 'Capacidade máxima', 2)));
       const defBeds = Math.max(1, Math.round(parseNonNegativeNumber(default_beds, 'Camas padrão', 1)));
+      const areaSqm = Math.max(10, parseNonNegativeNumber(area_sqm, 'Área (m²)', 28));
       const inserted = await db.get<{ id: number }>(
-        `INSERT INTO room_categories (name, description, base_price, max_capacity, default_beds, amenities_json, image_url)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        `INSERT INTO room_categories (name, description, base_price, max_capacity, default_beds, amenities_json, image_url, area_sqm, bed_type, included_services_json, gallery_json, conditions)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
         [
           name.trim(),
           description || '',
@@ -916,6 +969,11 @@ export function registerCoreRoutes(app: Express): void {
           defBeds,
           JSON.stringify(amenities || []),
           image_url || '/src/assets/images/room_standard_1797092823439.jpg',
+          areaSqm,
+          typeof bed_type === 'string' && bed_type.trim() ? bed_type.trim() : 'Cama Queen',
+          JSON.stringify(Array.isArray(included_services) ? included_services : []),
+          JSON.stringify(Array.isArray(gallery) ? gallery : []),
+          typeof conditions === 'string' ? conditions.trim() : '',
         ],
       );
       const id = Number(inserted!.id);
@@ -930,7 +988,20 @@ export function registerCoreRoutes(app: Express): void {
     requirePermission('settings'),
     asyncHandler(async (req: AuthRequest, res) => {
       const id = parsePositiveIntId(req.params.id, 'ID da categoria');
-      const { name, description, base_price, max_capacity, default_beds, amenities, image_url } = req.body;
+      const {
+        name,
+        description,
+        base_price,
+        max_capacity,
+        default_beds,
+        amenities,
+        image_url,
+        area_sqm,
+        bed_type,
+        included_services,
+        gallery,
+        conditions,
+      } = req.body;
       if (!name?.trim() || base_price === undefined || base_price === null) {
         res.status(400).json({ error: 'Nome da categoria e preço base são obrigatórios.' });
         return;
@@ -938,16 +1009,35 @@ export function registerCoreRoutes(app: Express): void {
       const price = parsePositiveNumber(base_price, 'Preço base');
       const maxCap = Math.max(1, Math.round(parseNonNegativeNumber(max_capacity, 'Capacidade máxima', 2)));
       const defBeds = Math.max(1, Math.round(parseNonNegativeNumber(default_beds, 'Camas padrão', 1)));
+      const areaSqm = area_sqm !== undefined ? Math.max(10, parseNonNegativeNumber(area_sqm, 'Área (m²)', 28)) : null;
       const result = await db.run(
-        `UPDATE room_categories SET name=$1, description=$2, base_price=$3, max_capacity=$4, default_beds=$5, amenities_json=$6, image_url=COALESCE($7, image_url) WHERE id=$8`,
+        `UPDATE room_categories SET
+          name=$1,
+          description=CASE WHEN $2::text IS NOT NULL THEN $2 ELSE description END,
+          base_price=$3,
+          max_capacity=$4,
+          default_beds=$5,
+          amenities_json=CASE WHEN $6::text IS NOT NULL THEN $6 ELSE amenities_json END,
+          image_url=COALESCE($7, image_url),
+          area_sqm=COALESCE($8, area_sqm),
+          bed_type=COALESCE(NULLIF($9, ''), bed_type),
+          included_services_json=CASE WHEN $10::text IS NOT NULL THEN $10 ELSE included_services_json END,
+          gallery_json=CASE WHEN $11::text IS NOT NULL THEN $11 ELSE gallery_json END,
+          conditions=CASE WHEN $12::text IS NOT NULL THEN $12 ELSE conditions END
+         WHERE id=$13`,
         [
           name.trim(),
-          description || '',
+          description !== undefined ? String(description || '') : null,
           price,
           maxCap,
           defBeds,
-          JSON.stringify(amenities || []),
+          amenities !== undefined ? JSON.stringify(Array.isArray(amenities) ? amenities : []) : null,
           image_url || null,
+          areaSqm,
+          typeof bed_type === 'string' ? bed_type.trim() : '',
+          included_services !== undefined ? JSON.stringify(Array.isArray(included_services) ? included_services : []) : null,
+          gallery !== undefined ? JSON.stringify(Array.isArray(gallery) ? gallery : []) : null,
+          conditions !== undefined ? String(conditions || '') : null,
           id,
         ],
       );
@@ -992,6 +1082,7 @@ export function registerCoreRoutes(app: Express): void {
         rooms: rows.map((r) => ({
           ...r,
           features: parseJson<string[]>(r.features_json as string, []),
+          gallery: parseJson<string[]>(r.gallery_json as string, []),
         })),
       });
     }),
@@ -1014,6 +1105,10 @@ export function registerCoreRoutes(app: Express): void {
         SELECT r.*, rc.name as category_name FROM rooms r
         JOIN room_categories rc ON rc.id = r.category_id
         WHERE r.status NOT IN ('Em manutenção', 'Bloqueado')
+        AND r.id NOT IN (
+          SELECT DISTINCT room_id FROM maintenance_tickets
+          WHERE room_id IS NOT NULL AND status IN ('Aberto', 'Em Progresso')
+        )
         AND r.id NOT IN (
           SELECT room_id FROM reservations
           WHERE status IN ('Pendente', 'Confirmada', 'Em hospedagem')
@@ -1047,7 +1142,11 @@ export function registerCoreRoutes(app: Express): void {
     asyncHandler(async (req, res) => {
       const roomId = parsePositiveIntId(req.params.id, 'ID do quarto');
       const history = await db.all(
-        `SELECT r.*, g.full_name as guest_name FROM reservations r JOIN guests g ON g.id = r.guest_id WHERE r.room_id = $1 ORDER BY r.check_in_date DESC LIMIT 30`,
+        `SELECT r.*, COALESCE(g.full_name, r.online_guest_name) as guest_name
+         FROM reservations r
+         LEFT JOIN guests g ON g.id = r.guest_id
+         WHERE r.room_id = $1
+         ORDER BY r.check_in_date DESC LIMIT 30`,
         [roomId],
       );
       res.json({ history });
@@ -1059,8 +1158,23 @@ export function registerCoreRoutes(app: Express): void {
     requireAuth,
     requirePermission('create'),
     asyncHandler(async (req: AuthRequest, res) => {
-      const { number, category_id, floor, location_wing, capacity, beds, price_per_night, status, features, photo_url, notes } =
-        req.body;
+      const {
+        number,
+        category_id,
+        floor,
+        location_wing,
+        capacity,
+        beds,
+        price_per_night,
+        status,
+        features,
+        photo_url,
+        notes,
+        area_sqm,
+        bed_type,
+        public_description,
+        gallery,
+      } = req.body;
       if (!number?.trim() || !category_id || price_per_night === undefined || price_per_night === null) {
         res.status(400).json({ error: 'Número do quarto, categoria e preço por noite são obrigatórios.' });
         return;
@@ -1077,9 +1191,13 @@ export function registerCoreRoutes(app: Express): void {
         res.status(400).json({ error: 'Categoria de quarto inválida. Crie primeiro uma categoria em Configurações.' });
         return;
       }
+      const areaVal =
+        area_sqm !== undefined && area_sqm !== null && area_sqm !== ''
+          ? Math.max(8, parseNonNegativeNumber(area_sqm, 'Área (m²)', 28))
+          : null;
       const inserted = await db.get<{ id: number }>(
-        `INSERT INTO rooms (number, category_id, floor, location_wing, capacity, beds, price_per_night, status, features_json, photo_url, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+        `INSERT INTO rooms (number, category_id, floor, location_wing, capacity, beds, price_per_night, status, features_json, photo_url, notes, area_sqm, bed_type, public_description, gallery_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
         [
           number.trim(),
           catId,
@@ -1092,6 +1210,10 @@ export function registerCoreRoutes(app: Express): void {
           JSON.stringify(features || []),
           sanitizeImageDataOrUrl(photo_url, ''),
           notes || '',
+          areaVal,
+          typeof bed_type === 'string' ? bed_type.trim() : '',
+          typeof public_description === 'string' ? public_description.trim() : '',
+          JSON.stringify(Array.isArray(gallery) ? gallery : []),
         ],
       );
       const id = Number(inserted!.id);
@@ -1106,8 +1228,23 @@ export function registerCoreRoutes(app: Express): void {
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
       const id = parsePositiveIntId(req.params.id, 'ID do quarto');
-      const { number, category_id, floor, location_wing, capacity, beds, price_per_night, status, features, photo_url, notes } =
-        req.body;
+      const {
+        number,
+        category_id,
+        floor,
+        location_wing,
+        capacity,
+        beds,
+        price_per_night,
+        status,
+        features,
+        photo_url,
+        notes,
+        area_sqm,
+        bed_type,
+        public_description,
+        gallery,
+      } = req.body;
       if (!number?.trim() || !category_id || price_per_night === undefined || price_per_night === null) {
         res.status(400).json({ error: 'Número do quarto, categoria e preço por noite são obrigatórios.' });
         return;
@@ -1119,8 +1256,20 @@ export function registerCoreRoutes(app: Express): void {
         res.status(409).json({ error: `Outro quarto já utiliza o número ${number}.` });
         return;
       }
+      const areaVal =
+        area_sqm !== undefined && area_sqm !== null && area_sqm !== ''
+          ? Math.max(8, parseNonNegativeNumber(area_sqm, 'Área (m²)', 28))
+          : null;
       const result = await db.run(
-        `UPDATE rooms SET number = $1, category_id = $2, floor = $3, location_wing = $4, capacity = $5, beds = $6, price_per_night = $7, status = $8, features_json = $9, photo_url = $10, notes = $11, updated_at = $12 WHERE id = $13`,
+        `UPDATE rooms SET
+          number = $1, category_id = $2, floor = $3, location_wing = $4, capacity = $5, beds = $6,
+          price_per_night = $7, status = $8, features_json = $9, photo_url = $10, notes = $11,
+          area_sqm = COALESCE($12, area_sqm),
+          bed_type = COALESCE($13, bed_type),
+          public_description = COALESCE($14, public_description),
+          gallery_json = COALESCE($15, gallery_json),
+          updated_at = $16
+         WHERE id = $17`,
         [
           String(number).trim(),
           catId,
@@ -1133,6 +1282,10 @@ export function registerCoreRoutes(app: Express): void {
           JSON.stringify(features || []),
           sanitizeImageDataOrUrl(photo_url, ''),
           notes || '',
+          areaVal,
+          bed_type !== undefined ? String(bed_type || '').trim() : null,
+          public_description !== undefined ? String(public_description || '').trim() : null,
+          gallery !== undefined ? JSON.stringify(Array.isArray(gallery) ? gallery : []) : null,
           new Date().toISOString(),
           id,
         ],
@@ -1433,23 +1586,92 @@ export function registerCoreRoutes(app: Express): void {
   );
 
   // ---------------- RESERVATIONS & RECEPTION ----------------
+  async function loadReservationEmailContext(
+    reservationId: number,
+  ): Promise<{
+    reservationId: number;
+    code: string;
+    recipientEmail: string;
+    recipientName: string;
+    hotelName: string;
+    hotelPhone: string;
+    hotelEmail: string;
+    roomLabel: string;
+    checkInDate: string;
+    checkOutDate: string;
+    nights: number;
+    totalAmountFormatted: string;
+  } | null> {
+    const row = await db.get<Record<string, unknown>>(
+      `SELECT r.id, r.code, r.check_in_date, r.check_out_date, r.total_room_amount,
+              rm.number as room_number, rc.name as category_name,
+              COALESCE(g.full_name, r.online_guest_name) as guest_name,
+              COALESCE(NULLIF(trim(g.email), ''), r.online_guest_email) as guest_email
+       FROM reservations r
+       JOIN rooms rm ON rm.id = r.room_id
+       JOIN room_categories rc ON rc.id = rm.category_id
+       LEFT JOIN guests g ON g.id = r.guest_id
+       WHERE r.id = $1`,
+      [reservationId],
+    );
+    if (!row) return null;
+    const settings = await db.get<{
+      hotel_name: string;
+      phone: string;
+      email: string;
+      currency: string;
+      exchange_rates_json: string;
+    }>(`SELECT hotel_name, phone, email, currency, exchange_rates_json FROM hotel_settings WHERE id = 1`);
+    const currency = settings?.currency || 'AOA';
+    const rates = parseJson<Record<string, number>>(settings?.exchange_rates_json, { AOA: 1 });
+    const rate = rates[currency] ?? 1;
+    const converted = Number(row.total_room_amount || 0) * rate;
+    const totalFormatted =
+      currency === 'AOA'
+        ? `${new Intl.NumberFormat('pt-PT', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(converted))} AOA`
+        : new Intl.NumberFormat('pt-PT', { style: 'currency', currency }).format(converted);
+
+    return {
+      reservationId: Number(row.id),
+      code: String(row.code),
+      recipientEmail: String(row.guest_email || ''),
+      recipientName: String(row.guest_name || ''),
+      hotelName: settings?.hotel_name || 'Hotel',
+      hotelPhone: settings?.phone || '',
+      hotelEmail: settings?.email || '',
+      roomLabel: `Quarto ${row.room_number} (${row.category_name})`,
+      checkInDate: String(row.check_in_date),
+      checkOutDate: String(row.check_out_date),
+      nights: diffNights(String(row.check_in_date), String(row.check_out_date)),
+      totalAmountFormatted: totalFormatted,
+    };
+  }
+
   app.get(
     '/api/reservations',
     requireAuth,
     asyncHandler(async (_req, res) => {
       const rows = await db.all<Record<string, unknown>>(
-        `SELECT r.*, g.guest_uid, g.full_name as guest_name, g.phone as guest_phone, g.doc_type as guest_doc_type, g.doc_number as guest_doc, g.nationality as guest_nationality,
+        `SELECT r.*,
+                g.guest_uid,
+                COALESCE(g.full_name, r.online_guest_name) as guest_name,
+                COALESCE(NULLIF(trim(g.phone), ''), r.online_guest_phone) as guest_phone,
+                COALESCE(NULLIF(trim(g.email), ''), r.online_guest_email) as guest_email,
+                COALESCE(NULLIF(trim(g.doc_type), ''), r.online_guest_doc_type) as guest_doc_type,
+                COALESCE(NULLIF(trim(g.doc_number), ''), r.online_guest_doc_number) as guest_doc,
+                COALESCE(NULLIF(trim(g.nationality), ''), r.online_guest_nationality) as guest_nationality,
+                COALESCE(NULLIF(trim(g.address), ''), r.online_guest_address) as guest_address,
                 rm.number as room_number, rc.name as category_name,
                 s.id as stay_id, s.stay_code, s.status as stay_status,
                 c.id as reg_card_id, c.reg_number,
                 COALESCE((SELECT SUM(total_amount) FROM room_charges ch WHERE ch.reservation_id = r.id OR (s.id IS NOT NULL AND ch.stay_id = s.id)), 0) as charges_total
          FROM reservations r
-         JOIN guests g ON g.id = r.guest_id
+         LEFT JOIN guests g ON g.id = r.guest_id
          JOIN rooms rm ON rm.id = r.room_id
          JOIN room_categories rc ON rc.id = rm.category_id
          LEFT JOIN stays s ON s.reservation_id = r.id
          LEFT JOIN guest_registration_cards c ON c.reservation_id = r.id OR (s.id IS NOT NULL AND c.stay_id = s.id)
-         ORDER BY r.check_in_date DESC, r.id DESC`,
+         ORDER BY CASE WHEN r.status = 'Pendente' THEN 0 ELSE 1 END, r.check_in_date DESC, r.id DESC`,
       );
       const resIds = rows.map((r) => Number(r.id));
       const rgRows =
@@ -1470,13 +1692,36 @@ export function registerCoreRoutes(app: Express): void {
         list.push(rg);
         guestsByRes.set(rid, list);
       }
+      const pendingOnlineCount = rows.filter(
+        (r) => r.status === 'Pendente' && (r.channel === 'Online' || r.booking_source === 'Site Público'),
+      ).length;
       res.json({
         reservations: rows.map((r) => ({
           ...r,
           companions: parseJson<string[]>(r.companions_json as string, []),
           linked_guests: guestsByRes.get(Number(r.id)) || [],
         })),
+        pending_online_count: pendingOnlineCount,
       });
+    }),
+  );
+
+  app.get(
+    '/api/reservations/:id/history',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const id = parsePositiveIntId(req.params.id, 'ID da reserva');
+      const [history, notifications] = await Promise.all([
+        db.all<Record<string, unknown>>(
+          `SELECT * FROM reservation_history WHERE reservation_id = $1 ORDER BY id DESC`,
+          [id],
+        ),
+        db.all<Record<string, unknown>>(
+          `SELECT * FROM reservation_notifications WHERE reservation_id = $1 ORDER BY id DESC`,
+          [id],
+        ),
+      ]);
+      res.json({ history, notifications });
     }),
   );
 
@@ -1486,9 +1731,16 @@ export function registerCoreRoutes(app: Express): void {
     asyncHandler(async (req, res) => {
       const id = parsePositiveIntId(req.params.id, 'ID da reserva');
       const reservation = await db.get<Record<string, unknown>>(
-        `SELECT r.*, g.guest_uid, g.full_name as guest_name, g.doc_type, g.doc_number, g.phone, g.email, rm.number as room_number, rc.name as category_name
+        `SELECT r.*,
+                g.guest_uid,
+                COALESCE(g.full_name, r.online_guest_name) as guest_name,
+                COALESCE(NULLIF(trim(g.doc_type), ''), r.online_guest_doc_type) as doc_type,
+                COALESCE(NULLIF(trim(g.doc_number), ''), r.online_guest_doc_number) as doc_number,
+                COALESCE(NULLIF(trim(g.phone), ''), r.online_guest_phone) as phone,
+                COALESCE(NULLIF(trim(g.email), ''), r.online_guest_email) as email,
+                rm.number as room_number, rc.name as category_name
          FROM reservations r
-         JOIN guests g ON g.id = r.guest_id
+         LEFT JOIN guests g ON g.id = r.guest_id
          JOIN rooms rm ON rm.id = r.room_id
          JOIN room_categories rc ON rc.id = rm.category_id
          WHERE r.id = $1`,
@@ -1498,7 +1750,7 @@ export function registerCoreRoutes(app: Express): void {
         res.status(404).json({ error: 'Reserva não encontrada.' });
         return;
       }
-      const [stay, linkedGuests, regCard] = await Promise.all([
+      const [stay, linkedGuests, regCard, history, notifications] = await Promise.all([
         db.get<Record<string, unknown>>(`SELECT * FROM stays WHERE reservation_id = $1 LIMIT 1`, [id]),
         db.all<Record<string, unknown>>(
           `SELECT rg.is_primary, rg.role, g.id, g.guest_uid, g.full_name, g.doc_type, g.doc_number, g.phone
@@ -1508,6 +1760,14 @@ export function registerCoreRoutes(app: Express): void {
         ),
         db.get<Record<string, unknown>>(
           `SELECT id, reg_number, checkin_datetime, checkout_datetime FROM guest_registration_cards WHERE reservation_id = $1 LIMIT 1`,
+          [id],
+        ),
+        db.all<Record<string, unknown>>(
+          `SELECT * FROM reservation_history WHERE reservation_id = $1 ORDER BY id DESC`,
+          [id],
+        ),
+        db.all<Record<string, unknown>>(
+          `SELECT * FROM reservation_notifications WHERE reservation_id = $1 ORDER BY id DESC`,
           [id],
         ),
       ]);
@@ -1535,6 +1795,8 @@ export function registerCoreRoutes(app: Express): void {
         charges,
         invoices,
         payments,
+        history,
+        notifications,
       });
     }),
   );
@@ -1718,7 +1980,8 @@ export function registerCoreRoutes(app: Express): void {
         res.status(400).json({ error: 'As datas de entrada e saída devem ser válidas e a saída posterior à entrada.' });
         return;
       }
-      const guestId = parsePositiveIntId(b.guest_id, 'ID do hóspede');
+      const hasGuestId = b.guest_id !== undefined && b.guest_id !== null && b.guest_id !== '' && Number(b.guest_id) > 0;
+      const guestId = hasGuestId ? parsePositiveIntId(b.guest_id, 'ID do hóspede') : null;
       const targetRoomId = parsePositiveIntId(b.room_id, 'ID do quarto');
       const additionalGuestIds: number[] | null = Array.isArray(b.additional_guest_ids)
         ? b.additional_guest_ids.map((v: unknown) => parsePositiveIntId(v, 'ID do hóspede acompanhante'))
@@ -1732,12 +1995,33 @@ export function registerCoreRoutes(app: Express): void {
       const nowIso = new Date().toISOString();
 
       await withTransaction(async (tx) => {
-        const existing = await tx.get<{ id: number; room_id: number; status: string }>(
-          `SELECT id, room_id, status FROM reservations WHERE id = $1 FOR UPDATE`,
+        const existing = await tx.get<{
+          id: number;
+          room_id: number;
+          guest_id: number | null;
+          status: string;
+          check_in_date: string;
+          check_out_date: string;
+          online_guest_name: string;
+          online_guest_phone: string;
+          online_guest_email: string;
+          online_guest_doc_type: string;
+          online_guest_doc_number: string;
+          online_guest_nationality: string;
+          online_guest_address: string;
+        }>(
+          `SELECT id, room_id, guest_id, status, check_in_date, check_out_date,
+                  online_guest_name, online_guest_phone, online_guest_email,
+                  online_guest_doc_type, online_guest_doc_number, online_guest_nationality, online_guest_address
+           FROM reservations WHERE id = $1 FOR UPDATE`,
           [id],
         );
         if (!existing) {
           throw new HttpError(404, 'Reserva não encontrada.');
+        }
+        const effectiveGuestId = guestId ?? existing.guest_id ?? null;
+        if (!effectiveGuestId && !existing.online_guest_name && !b.online_guest_name) {
+          throw new HttpError(400, 'Associe um hóspede ou mantenha os dados do solicitante online.');
         }
         const targetRoom = await tx.get<{ id: number; number: string; status: string }>(
           `SELECT id, number, status FROM rooms WHERE id = $1 FOR UPDATE`,
@@ -1748,6 +2032,13 @@ export function registerCoreRoutes(app: Express): void {
         }
         if (targetRoom.status === 'Em manutenção' || targetRoom.status === 'Bloqueado') {
           throw new HttpError(409, `Quarto ${targetRoom.number} está indisponível (${targetRoom.status}).`);
+        }
+        const openMaint = await tx.get<{ id: number }>(
+          `SELECT id FROM maintenance_tickets WHERE room_id = $1 AND status IN ('Aberto', 'Em Progresso') LIMIT 1`,
+          [targetRoomId],
+        );
+        if (openMaint) {
+          throw new HttpError(409, `Quarto ${targetRoom.number} possui ordem de manutenção em aberto.`);
         }
         const overlap = await tx.get<{ code: string; check_in_date: string; check_out_date: string }>(
           `SELECT code, check_in_date, check_out_date FROM reservations
@@ -1776,9 +2067,16 @@ export function registerCoreRoutes(app: Express): void {
 
         const nextStatus = b.status || existing.status;
         await tx.run(
-          `UPDATE reservations SET guest_id=$1, room_id=$2, channel=$3, check_in_date=$4, check_out_date=$5, adults=$6, children=$7, companions_json=$8, status=$9, nightly_rate=$10, discount_amount=$11, total_room_amount=$12, notes=$13, updated_at=$14 WHERE id=$15`,
+          `UPDATE reservations SET
+             guest_id=$1, room_id=$2, channel=$3, check_in_date=$4, check_out_date=$5,
+             adults=$6, children=$7, companions_json=$8, status=$9, nightly_rate=$10,
+             discount_amount=$11, total_room_amount=$12, notes=$13,
+             online_guest_name=$14, online_guest_phone=$15, online_guest_email=$16,
+             online_guest_doc_type=$17, online_guest_doc_number=$18, online_guest_nationality=$19,
+             online_guest_address=$20, updated_at=$21
+           WHERE id=$22`,
           [
-            guestId,
+            effectiveGuestId,
             targetRoomId,
             b.channel,
             b.check_in_date,
@@ -1791,18 +2089,27 @@ export function registerCoreRoutes(app: Express): void {
             discount,
             totalRoom,
             b.notes || '',
+            typeof b.online_guest_name === 'string' ? b.online_guest_name.trim() : existing.online_guest_name,
+            typeof b.online_guest_phone === 'string' ? b.online_guest_phone.trim() : existing.online_guest_phone,
+            typeof b.online_guest_email === 'string' ? b.online_guest_email.trim().toLowerCase() : existing.online_guest_email,
+            typeof b.online_guest_doc_type === 'string' ? b.online_guest_doc_type.trim() : existing.online_guest_doc_type,
+            typeof b.online_guest_doc_number === 'string' ? b.online_guest_doc_number.trim() : existing.online_guest_doc_number,
+            typeof b.online_guest_nationality === 'string' ? b.online_guest_nationality.trim() : existing.online_guest_nationality,
+            typeof b.online_guest_address === 'string' ? b.online_guest_address.trim() : existing.online_guest_address,
             nowIso,
             id,
           ],
         );
-        if (additionalGuestIds !== null) {
-          await syncReservationGuests(tx, id, guestId, additionalGuestIds);
-        } else {
-          const curCompanions = await tx.all<{ guest_id: number }>(
-            `SELECT guest_id FROM reservation_guests WHERE reservation_id = $1 AND is_primary = FALSE`,
-            [id],
-          );
-          await syncReservationGuests(tx, id, guestId, curCompanions.map((c) => c.guest_id));
+        if (effectiveGuestId) {
+          if (additionalGuestIds !== null) {
+            await syncReservationGuests(tx, id, effectiveGuestId, additionalGuestIds);
+          } else {
+            const curCompanions = await tx.all<{ guest_id: number }>(
+              `SELECT guest_id FROM reservation_guests WHERE reservation_id = $1 AND is_primary = FALSE`,
+              [id],
+            );
+            await syncReservationGuests(tx, id, effectiveGuestId, curCompanions.map((c) => c.guest_id));
+          }
         }
 
         if (existing.room_id !== targetRoomId) {
@@ -1816,10 +2123,21 @@ export function registerCoreRoutes(app: Express): void {
               existing.room_id,
             ]);
           }
-          if (targetRoom.status === 'Disponível' && b.check_in_date <= luandaDateOffset(2) && nextStatus !== 'Cancelada' && nextStatus !== 'No-show') {
+          if (targetRoom.status === 'Disponível' && b.check_in_date <= luandaDateOffset(2) && !['Cancelada', 'Recusada', 'No-show'].includes(nextStatus)) {
             await tx.run(`UPDATE rooms SET status = 'Reservado', updated_at = $1 WHERE id = $2`, [nowIso, targetRoomId]);
           }
         }
+
+        await recordReservationHistory(tx, {
+          reservationId: id,
+          action: 'Editada',
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          details: `Reserva atualizada: Quarto ${targetRoom.number}, ${b.check_in_date} a ${b.check_out_date}.`,
+          actorType: 'Funcionário',
+          actorId: req.authUser!.id,
+          actorName: req.authUser!.full_name,
+        });
       });
       await logAudit(req.authUser!, 'Editar Reserva', 'Reservas', id, `Reserva #${id} atualizada`);
       res.json({ ok: true });
@@ -1832,50 +2150,293 @@ export function registerCoreRoutes(app: Express): void {
     requirePermission('edit'),
     asyncHandler(async (req: AuthRequest, res) => {
       const id = parsePositiveIntId(req.params.id, 'ID da reserva');
-      const { action } = req.body as { action: 'confirm' | 'cancel' | 'no_show' | 'send_confirmation' };
-      if (!['confirm', 'cancel', 'no_show', 'send_confirmation'].includes(action)) {
+      const { action, reason } = req.body as {
+        action: 'confirm' | 'reject' | 'cancel' | 'no_show' | 'send_confirmation';
+        reason?: string;
+      };
+      if (!['confirm', 'reject', 'cancel', 'no_show', 'send_confirmation'].includes(action)) {
         res.status(400).json({ error: 'Ação de reserva inválida.' });
         return;
       }
-      const resRow = await db.get<{ id: number; code: string; room_id: number; status: string }>(
-        `SELECT * FROM reservations WHERE id = $1`,
-        [id],
-      );
-      if (!resRow) {
+
+      const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+      if (action === 'reject' && trimmedReason.length < 3) {
+        res.status(400).json({ error: 'Informe o motivo da recusa da reserva (mínimo 3 caracteres).' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (action === 'confirm') {
+        const confirmOut = await withTransaction(async (tx) => {
+          const resRow = await tx.get<{
+            id: number;
+            code: string;
+            guest_id: number | null;
+            room_id: number;
+            check_in_date: string;
+            check_out_date: string;
+            status: string;
+            online_guest_name: string;
+            online_guest_nationality: string;
+            online_guest_doc_type: string;
+            online_guest_doc_number: string;
+            online_guest_phone: string;
+            online_guest_email: string;
+            online_guest_address: string;
+            online_guest_country: string;
+            online_guest_city: string;
+            special_requests: string;
+          }>(`SELECT * FROM reservations WHERE id = $1 FOR UPDATE`, [id]);
+
+          if (!resRow) {
+            throw new HttpError(404, 'Reserva não encontrada.');
+          }
+          if (resRow.status === 'Confirmada') {
+            return {
+              code: resRow.code,
+              alreadyConfirmed: true,
+              guestId: resRow.guest_id,
+              guestUid: '',
+              guestAction: 'already_linked' as const,
+            };
+          }
+          if (['Recusada', 'Cancelada', 'No-show', 'Em hospedagem', 'Concluída'].includes(resRow.status)) {
+            throw new HttpError(409, `Não é possível confirmar uma reserva no estado "${resRow.status}".`);
+          }
+
+          const room = await tx.get<{ id: number; number: string; status: string }>(
+            `SELECT id, number, status FROM rooms WHERE id = $1 FOR UPDATE`,
+            [resRow.room_id],
+          );
+          if (!room) {
+            throw new HttpError(404, 'Quarto associado à reserva não encontrado.');
+          }
+          if (room.status === 'Em manutenção' || room.status === 'Bloqueado') {
+            throw new HttpError(409, `O Quarto ${room.number} encontra-se atualmente "${room.status}".`);
+          }
+          const openMaint = await tx.get<{ id: number }>(
+            `SELECT id FROM maintenance_tickets WHERE room_id = $1 AND status IN ('Aberto', 'Em Progresso') LIMIT 1`,
+            [resRow.room_id],
+          );
+          if (openMaint) {
+            throw new HttpError(409, `O Quarto ${room.number} possui ordem de manutenção em aberto.`);
+          }
+
+          const overlap = await tx.get<{ code: string; check_in_date: string; check_out_date: string }>(
+            `SELECT code, check_in_date, check_out_date FROM reservations
+             WHERE room_id = $1 AND id != $2 AND status IN ('Confirmada', 'Em hospedagem')
+             AND check_in_date < $3 AND check_out_date > $4 LIMIT 1`,
+            [resRow.room_id, id, resRow.check_out_date, resRow.check_in_date],
+          );
+          if (overlap) {
+            throw new HttpError(
+              409,
+              `Conflito de disponibilidade: Quarto ${room.number} já possui a reserva confirmada ${overlap.code} (${overlap.check_in_date} a ${overlap.check_out_date}).`,
+            );
+          }
+
+          const stayOverlap = await tx.get<{ stay_code: string; expected_check_out_date: string }>(
+            `SELECT stay_code, expected_check_out_date FROM stays
+             WHERE room_id = $1 AND status = 'Ativa'
+             AND substr(check_in_at, 1, 10) < $2 AND expected_check_out_date > $3 LIMIT 1`,
+            [resRow.room_id, resRow.check_out_date, resRow.check_in_date],
+          );
+          if (stayOverlap) {
+            throw new HttpError(
+              409,
+              `Conflito de disponibilidade: Quarto ${room.number} tem hospedagem ativa ${stayOverlap.stay_code} até ${stayOverlap.expected_check_out_date}.`,
+            );
+          }
+
+          const guestSync = await resolveOrCreateGuestForReservation(tx, resRow);
+
+          await tx.run(
+            `UPDATE reservations
+             SET status = 'Confirmada', confirmed_at = $1, reviewed_by = $2, reviewed_at = $3, updated_at = $4
+             WHERE id = $5`,
+            [nowIso, req.authUser!.full_name, nowIso, nowIso, id],
+          );
+
+          if (room.status === 'Disponível' && resRow.check_in_date <= luandaDateOffset(2)) {
+            await tx.run(`UPDATE rooms SET status = 'Reservado', updated_at = $1 WHERE id = $2`, [nowIso, room.id]);
+          }
+
+          const guestDetail =
+            guestSync.action === 'reused_existing'
+              ? `Hóspede existente reutilizado (${guestSync.guestUid}, correspondência por ${guestSync.matchedBy}).`
+              : guestSync.action === 'created_new'
+                ? `Novo hóspede criado automaticamente (${guestSync.guestUid}, origem: Reserva Online).`
+                : `Hóspede associado (${guestSync.guestUid}).`;
+
+          await recordReservationHistory(tx, {
+            reservationId: id,
+            action: 'Confirmada',
+            previousStatus: resRow.status,
+            newStatus: 'Confirmada',
+            details: `Reserva confirmada no Quarto ${room.number}. ${guestDetail}`,
+            actorType: 'Funcionário',
+            actorId: req.authUser!.id,
+            actorName: req.authUser!.full_name,
+          });
+
+          return {
+            code: resRow.code,
+            alreadyConfirmed: false,
+            guestId: guestSync.guestId,
+            guestUid: guestSync.guestUid,
+            guestAction: guestSync.action,
+          };
+        });
+
+        let emailNotification: { status: string; sent: boolean; message: string } | null = null;
+        if (!confirmOut.alreadyConfirmed) {
+          const emailCtx = await loadReservationEmailContext(id);
+          if (emailCtx && emailCtx.recipientEmail) {
+            const dispatch = await dispatchReservationEmail('booking_confirmed', emailCtx);
+            if (dispatch.sent) {
+              await db.run(`UPDATE reservations SET confirmation_sent_at = $1 WHERE id = $2`, [nowIso, id]);
+            }
+            emailNotification = {
+              status: dispatch.status,
+              sent: dispatch.sent,
+              message: dispatch.sent ? `Confirmação enviada para ${emailCtx.recipientEmail}.` : dispatch.errorMessage,
+            };
+          }
+          await logAudit(
+            req.authUser!,
+            'Confirmar Reserva',
+            'Reservas',
+            id,
+            `Reserva ${confirmOut.code} confirmada (${confirmOut.guestAction})`,
+          );
+        }
+
+        res.json({
+          ok: true,
+          guest_id: confirmOut.guestId,
+          guest_uid: confirmOut.guestUid,
+          guest_action: confirmOut.guestAction,
+          email_notification: emailNotification,
+        });
+        return;
+      }
+
+      if (action === 'reject' || action === 'cancel' || action === 'no_show') {
+        const nextStatus = action === 'reject' ? 'Recusada' : action === 'no_show' ? 'No-show' : 'Cancelada';
+        const resMeta = await withTransaction(async (tx) => {
+          const resRow = await tx.get<{ id: number; code: string; room_id: number; status: string }>(
+            `SELECT id, code, room_id, status FROM reservations WHERE id = $1 FOR UPDATE`,
+            [id],
+          );
+          if (!resRow) {
+            throw new HttpError(404, 'Reserva não encontrada.');
+          }
+          if (resRow.status === 'Em hospedagem' || resRow.status === 'Concluída') {
+            throw new HttpError(409, 'Não é possível alterar uma reserva já em hospedagem ou concluída.');
+          }
+          if (action === 'reject' && resRow.status !== 'Pendente') {
+            throw new HttpError(409, 'Apenas reservas pendentes podem ser recusadas. Utilize Cancelar para reservas confirmadas.');
+          }
+
+          await tx.run(
+            `UPDATE reservations
+             SET status = $1,
+                 rejection_reason = CASE WHEN $2 = 'Recusada' THEN $3 ELSE rejection_reason END,
+                 rejected_at = CASE WHEN $2 = 'Recusada' THEN $4 ELSE rejected_at END,
+                 cancellation_reason = CASE WHEN $2 = 'Cancelada' THEN $3 ELSE cancellation_reason END,
+                 cancelled_at = CASE WHEN $2 = 'Cancelada' THEN $4 ELSE cancelled_at END,
+                 reviewed_by = $5,
+                 reviewed_at = $4,
+                 updated_at = $4
+             WHERE id = $6`,
+            [nextStatus, nextStatus, trimmedReason, nowIso, req.authUser!.full_name, id],
+          );
+
+          const otherActive = await tx.get<{ id: number }>(
+            `SELECT id FROM reservations WHERE room_id = $1 AND id != $2 AND status IN ('Confirmada', 'Pendente') AND check_in_date <= $3 LIMIT 1`,
+            [resRow.room_id, id, luandaDateOffset(2)],
+          );
+          if (!otherActive) {
+            await tx.run(`UPDATE rooms SET status = 'Disponível', updated_at = $1 WHERE id = $2 AND status = 'Reservado'`, [
+              nowIso,
+              resRow.room_id,
+            ]);
+          }
+
+          await recordReservationHistory(tx, {
+            reservationId: id,
+            action: nextStatus,
+            previousStatus: resRow.status,
+            newStatus: nextStatus,
+            reason: trimmedReason,
+            details: trimmedReason ? `Motivo: ${trimmedReason}` : `Estado alterado para ${nextStatus}.`,
+            actorType: 'Funcionário',
+            actorId: req.authUser!.id,
+            actorName: req.authUser!.full_name,
+          });
+
+          return resRow;
+        });
+
+        let emailNotification: { status: string; sent: boolean; message: string } | null = null;
+        if (action === 'reject' || action === 'cancel') {
+          const emailCtx = await loadReservationEmailContext(id);
+          if (emailCtx && emailCtx.recipientEmail) {
+            const evt: ReservationEmailEvent = action === 'reject' ? 'booking_rejected' : 'booking_cancelled';
+            const dispatch = await dispatchReservationEmail(evt, { ...emailCtx, reason: trimmedReason });
+            emailNotification = {
+              status: dispatch.status,
+              sent: dispatch.sent,
+              message: dispatch.sent ? `Notificação enviada para ${emailCtx.recipientEmail}.` : dispatch.errorMessage,
+            };
+          }
+        }
+
+        await logAudit(
+          req.authUser!,
+          action === 'reject' ? 'Recusar Reserva' : action === 'no_show' ? 'Registar No-show' : 'Cancelar Reserva',
+          'Reservas',
+          id,
+          `Reserva ${resMeta.code} marcada como ${nextStatus}${trimmedReason ? ` (${trimmedReason})` : ''}`,
+        );
+        res.json({ ok: true, email_notification: emailNotification });
+        return;
+      }
+
+      // action === 'send_confirmation'
+      const emailCtx = await loadReservationEmailContext(id);
+      if (!emailCtx) {
         res.status(404).json({ error: 'Reserva não encontrada.' });
         return;
       }
-      const nowIso = new Date().toISOString();
-      if (action === 'confirm') {
-        await db.run(`UPDATE reservations SET status = 'Confirmada', updated_at = $1 WHERE id = $2`, [nowIso, id]);
-        await db.run(`UPDATE rooms SET status = 'Reservado' WHERE id = $1 AND status = 'Disponível'`, [resRow.room_id]);
-        await logAudit(req.authUser!, 'Confirmar Reserva', 'Reservas', id, `Reserva ${resRow.code} confirmada`);
-      } else if (action === 'cancel' || action === 'no_show') {
-        if (resRow.status === 'Em hospedagem' || resRow.status === 'Concluída') {
-          res.status(409).json({ error: 'Não é possível alterar uma reserva já em hospedagem ou concluída.' });
-          return;
-        }
-        const nextStatus = action === 'no_show' ? 'No-show' : 'Cancelada';
-        await db.run(`UPDATE reservations SET status = $1, updated_at = $2 WHERE id = $3`, [nextStatus, nowIso, id]);
-        const otherActive = await db.get<{ id: number }>(
-          `SELECT id FROM reservations WHERE room_id = $1 AND id != $2 AND status IN ('Confirmada', 'Pendente') AND check_in_date <= $3 LIMIT 1`,
-          [resRow.room_id, id, luandaDateOffset(2)],
-        );
-        if (!otherActive) {
-          await db.run(`UPDATE rooms SET status = 'Disponível' WHERE id = $1 AND status = 'Reservado'`, [resRow.room_id]);
-        }
+      const dispatch = await dispatchReservationEmail('booking_confirmed', emailCtx);
+      if (dispatch.sent) {
+        await db.run(`UPDATE reservations SET confirmation_sent_at = $1 WHERE id = $2`, [nowIso, id]);
         await logAudit(
           req.authUser!,
-          action === 'no_show' ? 'Registar No-show' : 'Cancelar Reserva',
+          'Enviar Confirmação',
           'Reservas',
           id,
-          `Reserva ${resRow.code} marcada como ${nextStatus}`,
+          `Confirmação enviada por e-mail para ${emailCtx.recipientEmail} (${emailCtx.code})`,
         );
-      } else if (action === 'send_confirmation') {
-        await db.run(`UPDATE reservations SET confirmation_sent_at = $1 WHERE id = $2`, [nowIso, id]);
-        await logAudit(req.authUser!, 'Enviar Confirmação', 'Reservas', id, `Confirmação enviada para ${resRow.code}`);
+      } else {
+        await logAudit(
+          req.authUser!,
+          'Tentativa Envio Confirmação',
+          'Reservas',
+          id,
+          `Envio não concluído (${dispatch.status}): ${dispatch.errorMessage}`,
+        );
       }
-      res.json({ ok: true });
+      res.json({
+        ok: dispatch.sent,
+        email_notification: {
+          status: dispatch.status,
+          sent: dispatch.sent,
+          message: dispatch.sent ? `E-mail enviado para ${emailCtx.recipientEmail}.` : dispatch.errorMessage,
+        },
+      });
     }),
   );
 
@@ -2026,7 +2587,7 @@ export function registerCoreRoutes(app: Express): void {
           const resRow = await tx.get<{
             id: number;
             code: string;
-            guest_id: number;
+            guest_id: number | null;
             room_id: number;
             check_in_date: string;
             check_out_date: string;
@@ -2039,6 +2600,16 @@ export function registerCoreRoutes(app: Express): void {
             deposit_paid: number;
             total_room_amount: number;
             notes: string;
+            online_guest_name: string;
+            online_guest_nationality: string;
+            online_guest_doc_type: string;
+            online_guest_doc_number: string;
+            online_guest_phone: string;
+            online_guest_email: string;
+            online_guest_address: string;
+            online_guest_country: string;
+            online_guest_city: string;
+            special_requests: string;
           }>(`SELECT * FROM reservations WHERE id = $1 FOR UPDATE`, [reservationId]);
           if (!resRow) {
             throw new HttpError(404, 'Reserva não encontrada.');
@@ -2046,6 +2617,7 @@ export function registerCoreRoutes(app: Express): void {
           if (
             resRow.status === 'Em hospedagem' ||
             resRow.status === 'Concluída' ||
+            resRow.status === 'Recusada' ||
             resRow.status === 'Cancelada' ||
             resRow.status === 'No-show'
           ) {
@@ -2057,6 +2629,12 @@ export function registerCoreRoutes(app: Express): void {
           );
           if (existingStay) {
             throw new HttpError(409, `Já existe uma hospedagem registada para a reserva ${resRow.code}.`);
+          }
+
+          let primaryGuestId = resRow.guest_id ? Number(resRow.guest_id) : null;
+          if (!primaryGuestId) {
+            const resolved = await resolveOrCreateGuestForReservation(tx, resRow);
+            primaryGuestId = resolved.guestId;
           }
 
           const targetRoomId = room_id ? parsePositiveIntId(room_id, 'ID do quarto') : resRow.room_id;
@@ -2108,7 +2686,7 @@ export function registerCoreRoutes(app: Express): void {
           }
 
           if (doc_number) {
-            const dup = await findDuplicateGuest(tx, { doc_number: String(doc_number), excludeId: resRow.guest_id });
+            const dup = await findDuplicateGuest(tx, { doc_number: String(doc_number), excludeId: primaryGuestId });
             if (dup) {
               throw new HttpError(
                 409,
@@ -2117,7 +2695,7 @@ export function registerCoreRoutes(app: Express): void {
             }
             await tx.run(
               `UPDATE guests SET doc_type = $1, doc_number = $2, nationality = COALESCE($3, nationality), phone = COALESCE(NULLIF($4, ''), phone), email = COALESCE(NULLIF($5, ''), email) WHERE id = $6`,
-              [doc_type || 'BI', String(doc_number).trim(), nationality || null, phone || '', email || '', resRow.guest_id],
+              [doc_type || 'BI', String(doc_number).trim(), nationality || null, phone || '', email || '', primaryGuestId],
             );
           }
 
@@ -2146,7 +2724,7 @@ export function registerCoreRoutes(app: Express): void {
             extraGuestIds.length > 0 ? extraGuestIds : existingResGuests.map((g) => g.guest_id);
 
           if (extraGuestIds.length > 0) {
-            await syncReservationGuests(tx, resRow.id, resRow.guest_id, extraGuestIds);
+            await syncReservationGuests(tx, resRow.id, primaryGuestId, extraGuestIds);
           }
 
           const seqRow = await tx.get<{ next_id: number }>(`SELECT nextval('stay_code_seq') as next_id`);
@@ -2160,7 +2738,7 @@ export function registerCoreRoutes(app: Express): void {
             [
               stayCode,
               resRow.id,
-              resRow.guest_id,
+              primaryGuestId,
               targetRoomId,
               nowIso,
               resRow.check_out_date,
@@ -2177,13 +2755,13 @@ export function registerCoreRoutes(app: Express): void {
             ],
           );
           const stayId = Number(stayInserted!.id);
-          await syncStayGuests(tx, stayId, resRow.guest_id, mergedExtraGuests);
+          await syncStayGuests(tx, stayId, primaryGuestId, mergedExtraGuests);
 
           const nights = diffNights(resRow.check_in_date, resRow.check_out_date);
           const regCard = await ensureRegistrationCardForStay(tx, {
             stayId,
             reservationId: resRow.id,
-            guestId: resRow.guest_id,
+            guestId: primaryGuestId,
             roomNumber: room.number,
             categoryName: room.category_name,
             roomCapacity: room.capacity,
@@ -2197,6 +2775,17 @@ export function registerCoreRoutes(app: Express): void {
             receptionistName: req.authUser!.full_name,
           });
 
+          await recordReservationHistory(tx, {
+            reservationId: resRow.id,
+            action: 'Check-in Realizado',
+            previousStatus: resRow.status,
+            newStatus: 'Em hospedagem',
+            details: `Check-in realizado no Quarto ${room.number} (${stayCode}) com ficha ${String(regCard.reg_number || '')}.`,
+            actorType: 'Funcionário',
+            actorId: req.authUser!.id,
+            actorName: req.authUser!.full_name,
+          });
+
           if (depNow > 0) {
             const docNum = await nextFormattedDocNumber('Recibo', tx);
             const invRes = await tx.get<{ id: number }>(
@@ -2206,7 +2795,7 @@ export function registerCoreRoutes(app: Express): void {
                 docNum,
                 resRow.id,
                 stayId,
-                resRow.guest_id,
+                primaryGuestId,
                 today,
                 today,
                 depNow,
@@ -2231,7 +2820,7 @@ export function registerCoreRoutes(app: Express): void {
                 Number(invRes!.id),
                 resRow.id,
                 stayId,
-                resRow.guest_id,
+                primaryGuestId,
                 depNow,
                 payment_method || 'Multicaixa',
                 resRow.code,
