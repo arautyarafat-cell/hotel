@@ -111,6 +111,10 @@ export const db: DbExecutor = {
 
 export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
+  const onClientError = (err: Error) => {
+    console.error('[Aurelia HMS] Erro na ligação PostgreSQL durante transação:', err);
+  };
+  client.on('error', onClientError);
   const executor = makeExecutor(client);
   try {
     await client.query('BEGIN');
@@ -125,6 +129,7 @@ export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Pr
     }
     throw err;
   } finally {
+    client.off('error', onClientError);
     client.release();
   }
 }

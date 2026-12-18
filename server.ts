@@ -213,6 +213,9 @@ async function startServer() {
   const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Aurelia HMS ativo em http://0.0.0.0:${port} (${isProd ? 'produção' : 'desenvolvimento'})`);
   });
+  // Keep-alive timeout must exceed Render's reverse-proxy idle timeout (~60s) to prevent intermittent 502s
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
 
   const shutdown = (signal: string) => {
     console.log(`[Aurelia HMS] Sinal ${signal} recebido. A encerrar servidor e fechar pool PostgreSQL...`);
