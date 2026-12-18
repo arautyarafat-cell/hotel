@@ -1,6 +1,8 @@
 node_modules/
 build/
 dist/
+server.js
+server.js.map
 /data/
 /storage/
 /coverage/

@@ -15,6 +15,27 @@ if (process.argv.includes('--prod')) {
   process.env.NODE_ENV = 'production';
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error(
+    `[Aurelia HMS] UNHANDLED REJECTION (${new Date().toISOString()}):`,
+    reason instanceof Error ? reason.stack || reason.message : reason,
+  );
+});
+
+let activeShutdown: ((signal: string, exitCode?: number) => void) | null = null;
+
+process.on('uncaughtException', (err) => {
+  console.error(
+    `[Aurelia HMS] UNCAUGHT EXCEPTION (${new Date().toISOString()}):`,
+    err.stack || err.message,
+  );
+  if (activeShutdown) {
+    activeShutdown('UNCAUGHT_EXCEPTION', 1);
+  } else {
+    void closeDatabase().finally(() => process.exit(1));
+  }
+});
+
 function createAuthRateLimiter(maxRequests = 25, windowMs = 15 * 60 * 1000) {
   const hits = new Map<string, { count: number; resetAt: number }>();
   const cleanup = setInterval(() => {
@@ -211,28 +232,41 @@ async function startServer() {
 
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, '0.0.0.0', () => {
-    console.log(`Aurelia HMS ativo em http://0.0.0.0:${port} (${isProd ? 'produção' : 'desenvolvimento'})`);
+    const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    console.log(
+      `Aurelia HMS ativo em http://0.0.0.0:${port} (${isProd ? 'produção' : 'desenvolvimento'}, pid=${process.pid}, rss=${rssMb}MB)`,
+    );
+  });
+  server.on('error', (err) => {
+    console.error(`[Aurelia HMS] Erro no servidor HTTP (${new Date().toISOString()}):`, err.stack || err.message);
   });
   // Keep-alive timeout must exceed Render's reverse-proxy idle timeout (~60s) to prevent intermittent 502s
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 125_000;
 
-  const shutdown = (signal: string) => {
+  let isShuttingDown = false;
+  const shutdown = (signal: string, exitCode = 0) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     console.log(`[Aurelia HMS] Sinal ${signal} recebido. A encerrar servidor e fechar pool PostgreSQL...`);
     clearInterval(backupInterval);
     server.close(() => {
-      void closeDatabase().finally(() => process.exit(0));
+      void closeDatabase().finally(() => process.exit(exitCode));
     });
     setTimeout(() => {
       void closeDatabase().finally(() => process.exit(1));
     }, 5000).unref();
   };
+  activeShutdown = shutdown;
 
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT', 0));
+  process.on('SIGTERM', () => shutdown('SIGTERM', 0));
 }
 
 startServer().catch((err) => {
-  console.error('Falha ao iniciar o servidor:', err instanceof Error ? err.message : err);
-  process.exit(1);
+  console.error(
+    `[Aurelia HMS] Falha ao iniciar o servidor (${new Date().toISOString()}):`,
+    err instanceof Error ? err.stack || err.message : err,
+  );
+  void closeDatabase().finally(() => process.exit(1));
 });
